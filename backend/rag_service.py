@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
+import time
 from collections import Counter
-import json
 from typing import Any, Callable
 
 from google import genai
@@ -94,6 +95,14 @@ class GeminiGenerationError(Exception):
     """Raised when the Gemini API call fails."""
 
 
+class GeminiRateLimitError(GeminiGenerationError):
+    """Raised when the Gemini API rejects requests due to rate limits or quota."""
+
+
+DEFAULT_JSON_MAX_RETRIES = 2
+DEFAULT_RETRY_BACKOFF_SECONDS = 0.25
+
+
 def tokenize(text: str) -> list[str]:
     """Lowercase alphanumeric tokenization with stopword removal."""
     tokens = re.findall(r"[a-z0-9][a-z0-9._+-]*", (text or "").lower())
@@ -173,16 +182,26 @@ def retrieve_relevant_chunks(
         matched_all = sum(1 for tok in query_set if tok in combined_counts)
         if matched_all == 0:
             continue
-        # Require at least one content match unless query specifically matches title/project + content
+        # Require at least one content match unless query is a single metadata token
         if matched_body == 0 and len(query_set) > 1:
             continue
 
         tf_idf = 0.0
         for tok in query_set:
-            tf = combined_counts.get(tok, 0)
-            if tf > 0:
-                idf = math.log((1 + total_chunks) / (1 + doc_freq[tok])) + 1.0
-                tf_idf += (1.0 + math.log(tf)) * idf
+            body_tf = body_counts.get(tok, 0)
+            total_tf = combined_counts.get(tok, 0)
+            idf = math.log((1 + total_chunks) / (1 + doc_freq[tok])) + 1.0
+            if body_tf > 0:
+                tf_idf += (1.0 + math.log(body_tf)) * idf
+            elif total_tf > 0:
+                # Metadata-only token gets a smaller weight than body content
+                tf_idf += 0.35 * idf
+
+        # Distinct query-term coverage bonus to favor multi-term matches over 1-term repetition
+        coverage = matched_body / len(query_set)
+        tf_idf += 3.0 * coverage
+        if len(query_set) >= 3 and matched_body >= 2:
+            tf_idf += 1.5
 
         # Mild boost for exact multi-word phrase match in chunk text
         if len(query_tokens) >= 2 and clean_query in " ".join(entry["body_tokens"]):
@@ -196,11 +215,17 @@ def retrieve_relevant_chunks(
                 "author": entry["author"],
                 "date": entry["date"],
                 "snippet": entry["snippet"],
+                "matched_body": matched_body,
+                "query_coverage": round(coverage, 4),
+                "query_term_count": len(query_set),
                 "score": round(tf_idf, 4),
             }
         )
 
     scored.sort(key=lambda item: item["score"], reverse=True)
+    # If multi-term query has strong multi-term matches, drop single-term coincidences
+    if len(query_set) >= 3 and any(item["matched_body"] >= 2 for item in scored):
+        scored = [item for item in scored if item["matched_body"] >= 2]
     return scored[:top_k]
 
 
@@ -289,6 +314,85 @@ def build_sources_payload(retrieved_chunks: list[dict[str, Any]]) -> list[dict[s
     return sources
 
 
+def _has_sufficient_abstention_citation_relevance(
+    top_chunk: dict[str, Any],
+    question: str = "",
+) -> bool:
+    """Gate abstention citations so weak single-token low-coverage hits are omitted."""
+    top_score = float(top_chunk.get("score", 0.0))
+    raw_matched = top_chunk.get("matched_body")
+    raw_q_count = top_chunk.get("query_term_count")
+    raw_cov = top_chunk.get("query_coverage")
+
+    query_tokens = set(tokenize(question)) if question else set()
+    if raw_matched is not None:
+        matched_body = int(raw_matched)
+    elif query_tokens:
+        snippet_tokens = set(tokenize(str(top_chunk.get("snippet", ""))))
+        matched_body = len(query_tokens & snippet_tokens)
+    else:
+        return True
+
+    q_count = int(raw_q_count) if raw_q_count is not None else len(query_tokens)
+    if q_count <= 0:
+        return matched_body > 0
+
+    cov = float(raw_cov) if raw_cov is not None else (matched_body / q_count)
+    if matched_body == 0:
+        return False
+    if q_count >= 2 and matched_body == 1 and (cov < 0.5 or top_score < 3.5):
+        return False
+    return True
+
+
+def select_relevant_sources(
+    retrieved_chunks: list[dict[str, Any]],
+    answer_text: str = "",
+    *,
+    question: str = "",
+    min_relative_score: float = 0.72,
+    max_sources: int = 3,
+) -> list[dict[str, str]]:
+    """Filter low-relevance tail chunks and build unique API source citations."""
+    if not retrieved_chunks:
+        return []
+
+    sorted_chunks = sorted(
+        retrieved_chunks,
+        key=lambda c: float(c.get("score", 0.0)),
+        reverse=True,
+    )
+    top_chunk = sorted_chunks[0]
+    top_score = float(top_chunk.get("score", 0.0))
+    answer_tokens = set(tokenize(answer_text))
+    low_answer = (answer_text or "").strip().lower()
+    is_abstention = (
+        low_answer.startswith("the organizational memory does not contain")
+        or "does not contain enough evidence" in low_answer
+    )
+
+    if is_abstention:
+        if not _has_sufficient_abstention_citation_relevance(top_chunk, question=question):
+            return []
+        return build_sources_payload([top_chunk])
+
+    kept: list[dict[str, Any]] = [top_chunk]
+    for chunk in sorted_chunks[1:]:
+        if len(kept) >= max_sources:
+            break
+        score = float(chunk.get("score", 0.0))
+        if top_score > 0 and score < top_score * min_relative_score:
+            continue
+        # For secondary chunks from other documents, verify overlap with the generated answer.
+        if answer_tokens and chunk.get("doc_id") != top_chunk.get("doc_id"):
+            chunk_tokens = set(tokenize(str(chunk.get("snippet", ""))))
+            if len(answer_tokens & chunk_tokens) < 2:
+                continue
+        kept.append(chunk)
+
+    return build_sources_payload(kept)
+
+
 def answer_question(
     question: str,
     history: list[dict[str, Any]] | None,
@@ -324,22 +428,19 @@ def answer_question(
     prompt = build_rag_prompt(clean_question, retrieved_chunks, safe_history)
 
     try:
-        client = client_factory(api_key)
-        response = client.models.generate_content(
-            model=model_name,
+        answer_text = _generate_text_with_retry(
+            client_factory=client_factory,
+            api_key=api_key,
+            model_name=model_name,
             contents=prompt,
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_INSTRUCTION,
                 temperature=0.2,
             ),
+            error_prefix="Gemini generation failed",
         )
-        answer_text = str(getattr(response, "text", "") or "").strip()
-    except Exception as exc:
-        # Never leak API keys or raw credentials in exception messages.
-        safe_msg = str(exc)
-        if api_key and api_key in safe_msg:
-            safe_msg = safe_msg.replace(api_key, "[REDACTED]")
-        raise GeminiGenerationError(f"Gemini generation failed: {safe_msg}") from exc
+    except GeminiGenerationError:
+        raise
 
     if not answer_text:
         answer_text = (
@@ -348,20 +449,314 @@ def answer_question(
 
     return {
         "answer": answer_text,
-        "sources": build_sources_payload(retrieved_chunks),
+        "sources": select_relevant_sources(retrieved_chunks, answer_text, question=clean_question),
     }
 
 
-def _parse_json_payload(raw_text: str) -> dict[str, Any]:
-    """Parse JSON returned by Gemini, stripping optional markdown fences."""
-    cleaned = (raw_text or "").strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
-    data = json.loads(cleaned)
-    if not isinstance(data, dict):
+def _clean_required_str(value: Any) -> str:
+    """Return stripped string only when value is an actual non-empty str."""
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
+def _redact_secret(message: str, api_key: str) -> str:
+    """Scrub Gemini API key from error text."""
+    safe_msg = str(message or "")
+    if api_key and api_key in safe_msg:
+        safe_msg = safe_msg.replace(api_key, "[REDACTED]")
+    return safe_msg
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if status == 429:
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in ("429", "rate limit", "rate_limit", "resource_exhausted", "too many requests")
+    )
+
+
+def _is_permanent_gemini_error(exc: Exception) -> bool:
+    if isinstance(exc, GeminiConfigError):
+        return True
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if status in {400, 401, 403, 404}:
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "api key not valid",
+            "api_key_invalid",
+            "invalid api key",
+            "unauthenticated",
+            "permission_denied",
+            "permission denied",
+            "invalid_argument",
+            "401 ",
+            "403 ",
+            "404 ",
+            "not found",
+        )
+    )
+
+
+def _is_transient_gemini_error(exc: Exception) -> bool:
+    if _is_permanent_gemini_error(exc):
+        return False
+    if _is_rate_limit_error(exc):
+        return True
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if status in {408, 500, 502, 503, 504}:
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "500",
+            "502",
+            "503",
+            "504",
+            "unavailable",
+            "deadline_exceeded",
+            "timed out",
+            "timeout",
+            "connection reset",
+            "temporarily",
+            "overloaded",
+        )
+    )
+
+
+def _generate_text_with_retry(
+    *,
+    client_factory: Callable[[str], Any],
+    api_key: str,
+    model_name: str,
+    contents: str,
+    config: types.GenerateContentConfig,
+    error_prefix: str,
+    max_retries: int = DEFAULT_JSON_MAX_RETRIES,
+    backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> str:
+    """Invoke Gemini generate_content with bounded retries for transient API/rate-limit errors."""
+    last_exc: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            client = client_factory(api_key)
+            response = client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config,
+            )
+            return str(getattr(response, "text", "") or "").strip()
+        except GeminiConfigError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_retries and _is_transient_gemini_error(exc):
+                if backoff_seconds > 0:
+                    sleep_fn(backoff_seconds * (2**attempt))
+                continue
+            break
+
+    assert last_exc is not None
+    safe_msg = _redact_secret(str(last_exc), api_key)
+    if _is_rate_limit_error(last_exc):
+        raise GeminiRateLimitError(
+            f"{error_prefix}: Gemini rate limit reached ({safe_msg})"
+        ) from last_exc
+    raise GeminiGenerationError(f"{error_prefix}: {safe_msg}") from last_exc
+
+
+def _strip_trailing_commas(text: str) -> str:
+    """Remove trailing commas before '}' or ']' outside JSON string literals."""
+    out: list[str] = []
+    in_string = False
+    escape = False
+    length = len(text)
+    i = 0
+    while i < length:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == ",":
+            j = i + 1
+            while j < length and text[j] in " \t\r\n":
+                j += 1
+            if j < length and text[j] in "}]":
+                i += 1
+                continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_json_candidates(raw_text: str) -> list[str]:
+    """Collect candidate JSON object strings from fenced blocks and prose-wrapped text."""
+    text = (raw_text or "").lstrip("\ufeff").strip()
+    if not text:
+        return []
+
+    candidates: list[str] = [text]
+
+    # Complete markdown code blocks (```json ... ``` or ``` ... ```)
+    for match in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", text, flags=re.IGNORECASE):
+        block = match.group(1).strip()
+        if block:
+            candidates.append(block)
+
+    # Unclosed leading markdown fence (e.g. truncated response starting with ```json)
+    if "```" in text:
+        unfenced = re.sub(r"^[\s\S]*?```(?:json)?\s*", "", text, count=1, flags=re.IGNORECASE)
+        unfenced = re.sub(r"\s*```[\s\S]*$", "", unfenced).strip()
+        if unfenced:
+            candidates.append(unfenced)
+
+    # Extract balanced JSON object slices from arbitrary surrounding text
+    decoder = json.JSONDecoder()
+    for idx, ch in enumerate(text):
+        if ch != "{":
+            continue
+        try:
+            obj, end_idx = decoder.raw_decode(text, idx)
+            if isinstance(obj, dict):
+                candidates.append(text[idx:end_idx])
+        except json.JSONDecodeError:
+            first_brace = text.find("{", idx)
+            last_brace = text.rfind("}")
+            if first_brace != -1 and last_brace > first_brace:
+                candidates.append(text[first_brace : last_brace + 1])
+
+    # Deduplicate preserving order
+    unique: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        if item not in seen:
+            seen.add(item)
+            unique.append(item)
+    return unique
+
+
+def _parse_json_payload(
+    raw_text: str,
+    required_list_key: str | None = None,
+) -> dict[str, Any]:
+    """Extract and validate a JSON object returned by Gemini."""
+    candidates = _extract_json_candidates(raw_text)
+    if not candidates:
+        raise ValueError("Empty JSON response.")
+
+    last_error: Exception | None = None
+    saw_non_dict = False
+
+    for candidate in candidates:
+        for variant in (candidate, _strip_trailing_commas(candidate)):
+            try:
+                data = json.loads(variant)
+            except json.JSONDecodeError as exc:
+                last_error = exc
+                continue
+            if not isinstance(data, dict):
+                saw_non_dict = True
+                continue
+            if required_list_key is not None:
+                val = data.get(required_list_key)
+                if not isinstance(val, list):
+                    raise ValueError(
+                        f"Missing or invalid '{required_list_key}' list in JSON response."
+                    )
+            return data
+
+    if saw_non_dict:
         raise ValueError("Expected JSON object.")
-    return data
+    if last_error is not None:
+        raise last_error
+    raise ValueError("Unable to parse JSON object.")
+
+
+def _generate_json_with_retry(
+    *,
+    client_factory: Callable[[str], Any],
+    api_key: str,
+    model_name: str,
+    prompt: str,
+    system_instruction: str,
+    required_list_key: str,
+    context_label: str,
+    error_prefix: str,
+    max_retries: int = DEFAULT_JSON_MAX_RETRIES,
+    backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any] | None:
+    """Generate and validate structured JSON from Gemini with bounded retries."""
+    config = types.GenerateContentConfig(
+        system_instruction=system_instruction,
+        response_mime_type="application/json",
+        temperature=0.1,
+    )
+    last_json_exc: Exception | None = None
+
+    for attempt in range(max_retries + 1):
+        attempt_prompt = prompt
+        if attempt > 0:
+            attempt_prompt = (
+                f"{prompt}\n\n"
+                f"=== FORMAT CORRECTION ===\n"
+                f"Your previous response was not valid JSON. Return ONLY a single valid JSON object "
+                f"with double-quoted keys containing the '{required_list_key}' array, and no markdown or prose."
+            )
+
+        raw_text = _generate_text_with_retry(
+            client_factory=client_factory,
+            api_key=api_key,
+            model_name=model_name,
+            contents=attempt_prompt,
+            config=config,
+            error_prefix=error_prefix,
+            max_retries=max_retries - attempt,
+            backoff_seconds=backoff_seconds,
+            sleep_fn=sleep_fn,
+        )
+
+        if not raw_text:
+            return None
+
+        try:
+            return _parse_json_payload(raw_text, required_list_key=required_list_key)
+        except Exception as exc:
+            last_json_exc = exc
+            if attempt < max_retries:
+                if backoff_seconds > 0:
+                    sleep_fn(backoff_seconds * (2**attempt))
+                continue
+            break
+
+    raise GeminiGenerationError(
+        f"Invalid {context_label} JSON returned by Gemini: {last_json_exc}"
+    ) from last_json_exc
 
 
 def _build_discover_prompt(
@@ -429,49 +824,33 @@ def discover_knowledge(
     api_key, model_name = get_gemini_config()
     prompt = _build_discover_prompt(clean_issue, clean_project, retrieved_chunks)
 
-    try:
-        client = client_factory(api_key)
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=DISCOVER_SYSTEM_INSTRUCTION,
-                response_mime_type="application/json",
-                temperature=0.1,
-            ),
-        )
-        raw_text = str(getattr(response, "text", "") or "").strip()
-    except Exception as exc:
-        safe_msg = str(exc)
-        if api_key and api_key in safe_msg:
-            safe_msg = safe_msg.replace(api_key, "[REDACTED]")
-        raise GeminiGenerationError(f"Gemini discovery failed: {safe_msg}") from exc
-
-    if not raw_text:
+    parsed = _generate_json_with_retry(
+        client_factory=client_factory,
+        api_key=api_key,
+        model_name=model_name,
+        prompt=prompt,
+        system_instruction=DISCOVER_SYSTEM_INSTRUCTION,
+        required_list_key="alerts",
+        context_label="discovery",
+        error_prefix="Gemini discovery failed",
+    )
+    if parsed is None:
         return {"alerts": []}
 
-    try:
-        parsed = _parse_json_payload(raw_text)
-    except Exception as exc:
-        raise GeminiGenerationError(f"Invalid discovery JSON returned by Gemini: {exc}") from exc
-
-    raw_alerts = parsed.get("alerts")
-    if not isinstance(raw_alerts, list):
-        return {"alerts": []}
-
+    raw_alerts = parsed["alerts"]
     verified_alerts: list[dict[str, Any]] = []
     seen_doc_ids: set[str] = set()
     for item in raw_alerts:
         if not isinstance(item, dict):
             continue
-        doc_id = str(item.get("doc_id", "")).strip()
+        doc_id = _clean_required_str(item.get("doc_id"))
         if not doc_id or doc_id not in evidence_by_id or doc_id in seen_doc_ids:
             # Drop ungrounded or invented source references.
             continue
 
-        title = str(item.get("title", "")).strip()
-        why_relevant = str(item.get("why_relevant", "")).strip()
-        solution = str(item.get("solution", "")).strip()
+        title = _clean_required_str(item.get("title"))
+        why_relevant = _clean_required_str(item.get("why_relevant"))
+        solution = _clean_required_str(item.get("solution"))
         if not title or not why_relevant or not solution:
             continue
 
@@ -545,59 +924,47 @@ def get_timeline_decisions(
 
     if cached_entries is None:
         prompt = _build_timeline_prompt(documents_store)
-        try:
-            client = client_factory(api_key)
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=TIMELINE_SYSTEM_INSTRUCTION,
-                    response_mime_type="application/json",
-                    temperature=0.1,
-                ),
-            )
-            raw_text = str(getattr(response, "text", "") or "").strip()
-        except Exception as exc:
-            safe_msg = str(exc)
-            if api_key and api_key in safe_msg:
-                safe_msg = safe_msg.replace(api_key, "[REDACTED]")
-            raise GeminiGenerationError(f"Gemini timeline extraction failed: {safe_msg}") from exc
+        parsed = _generate_json_with_retry(
+            client_factory=client_factory,
+            api_key=api_key,
+            model_name=model_name,
+            prompt=prompt,
+            system_instruction=TIMELINE_SYSTEM_INSTRUCTION,
+            required_list_key="decisions",
+            context_label="timeline",
+            error_prefix="Gemini timeline extraction failed",
+        )
 
         extracted: list[dict[str, str]] = []
-        if raw_text:
-            try:
-                parsed = _parse_json_payload(raw_text)
-            except Exception as exc:
-                raise GeminiGenerationError(f"Invalid timeline JSON returned by Gemini: {exc}") from exc
+        if parsed is not None:
+            raw_decisions = parsed["decisions"]
+            for item in raw_decisions:
+                if not isinstance(item, dict):
+                    continue
+                doc_id = _clean_required_str(item.get("doc_id"))
+                if not doc_id or doc_id not in docs_by_id:
+                    continue
+                decision = _clean_required_str(item.get("decision"))
+                reason = _clean_required_str(item.get("reason"))
+                if not decision or not reason:
+                    continue
 
-            raw_decisions = parsed.get("decisions")
-            if isinstance(raw_decisions, list):
-                for item in raw_decisions:
-                    if not isinstance(item, dict):
-                        continue
-                    doc_id = str(item.get("doc_id", "")).strip()
-                    if not doc_id or doc_id not in docs_by_id:
-                        continue
-                    decision = str(item.get("decision", "")).strip()
-                    reason = str(item.get("reason", "")).strip()
-                    if not decision or not reason:
-                        continue
+                doc = docs_by_id[doc_id]
+                raw_status = _clean_required_str(item.get("status")).lower() or "active"
+                status = "superseded" if raw_status == "superseded" else "active"
+                date_val = _clean_required_str(item.get("date")) or str(doc.get("date", "—"))
 
-                    doc = docs_by_id[doc_id]
-                    raw_status = str(item.get("status", "active")).strip().lower()
-                    status = "superseded" if raw_status == "superseded" else "active"
-                    date_val = str(item.get("date", "")).strip() or str(doc.get("date", "—"))
-
-                    extracted.append(
-                        {
-                            "date": date_val,
-                            "decision": decision,
-                            "reason": reason,
-                            "source": str(doc.get("title", "Untitled Document")),
-                            "status": status,
-                            "_project": str(doc.get("project", "")).strip(),
-                        }
-                    )
+                extracted.append(
+                    {
+                        "date": date_val,
+                        "decision": decision,
+                        "reason": reason,
+                        "source": str(doc.get("title", "Untitled Document")),
+                        "status": status,
+                        "_project": str(doc.get("project", "")).strip(),
+                        "_doc_id": doc_id,
+                    }
+                )
 
         extracted.sort(key=lambda d: d.get("date", ""), reverse=True)
         cached_entries = extracted
@@ -660,81 +1027,68 @@ def detect_conflicts(
         return conflicts_cache[cache_key]
 
     prompt = _build_timeline_prompt(documents_store)
-    try:
-        client = client_factory(api_key)
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=CONFLICTS_SYSTEM_INSTRUCTION,
-                response_mime_type="application/json",
-                temperature=0.1,
-            ),
-        )
-        raw_text = str(getattr(response, "text", "") or "").strip()
-    except Exception as exc:
-        safe_msg = str(exc)
-        if api_key and api_key in safe_msg:
-            safe_msg = safe_msg.replace(api_key, "[REDACTED]")
-        raise GeminiGenerationError(f"Gemini conflict detection failed: {safe_msg}") from exc
+    parsed = _generate_json_with_retry(
+        client_factory=client_factory,
+        api_key=api_key,
+        model_name=model_name,
+        prompt=prompt,
+        system_instruction=CONFLICTS_SYSTEM_INSTRUCTION,
+        required_list_key="conflicts",
+        context_label="conflicts",
+        error_prefix="Gemini conflict detection failed",
+    )
 
     verified_conflicts: list[dict[str, Any]] = []
-    if raw_text:
-        try:
-            parsed = _parse_json_payload(raw_text)
-        except Exception as exc:
-            raise GeminiGenerationError(f"Invalid conflicts JSON returned by Gemini: {exc}") from exc
+    if parsed is not None:
+        raw_conflicts = parsed["conflicts"]
+        seen_pairs: set[tuple[str, str, str]] = set()
+        for item in raw_conflicts:
+            if not isinstance(item, dict):
+                continue
+            old_doc_id = _clean_required_str(item.get("old_doc_id"))
+            new_doc_id = _clean_required_str(item.get("new_doc_id"))
+            if old_doc_id not in docs_by_id or new_doc_id not in docs_by_id:
+                continue
 
-        raw_conflicts = parsed.get("conflicts")
-        if isinstance(raw_conflicts, list):
-            seen_pairs: set[tuple[str, str, str]] = set()
-            for item in raw_conflicts:
-                if not isinstance(item, dict):
-                    continue
-                old_doc_id = str(item.get("old_doc_id", "")).strip()
-                new_doc_id = str(item.get("new_doc_id", "")).strip()
-                if old_doc_id not in docs_by_id or new_doc_id not in docs_by_id:
-                    continue
+            topic = _clean_required_str(item.get("topic"))
+            old_stmt = _clean_required_str(item.get("old"))
+            new_stmt = _clean_required_str(item.get("new"))
+            explanation = _clean_required_str(item.get("explanation"))
+            if not topic or not old_stmt or not new_stmt or not explanation:
+                continue
 
-                topic = str(item.get("topic", "")).strip()
-                old_stmt = str(item.get("old", "")).strip()
-                new_stmt = str(item.get("new", "")).strip()
-                explanation = str(item.get("explanation", "")).strip()
-                if not topic or not old_stmt or not new_stmt or not explanation:
-                    continue
+            pair_key = (topic.lower(), old_doc_id, new_doc_id)
+            if pair_key in seen_pairs:
+                continue
+            seen_pairs.add(pair_key)
 
-                pair_key = (topic.lower(), old_doc_id, new_doc_id)
-                if pair_key in seen_pairs:
-                    continue
-                seen_pairs.add(pair_key)
+            old_doc = docs_by_id[old_doc_id]
+            new_doc = docs_by_id[new_doc_id]
+            old_snippet = _select_grounded_snippet(
+                old_doc, _clean_required_str(item.get("old_snippet")), f"{topic} {old_stmt}"
+            )
+            new_snippet = _select_grounded_snippet(
+                new_doc, _clean_required_str(item.get("new_snippet")), f"{topic} {new_stmt}"
+            )
 
-                old_doc = docs_by_id[old_doc_id]
-                new_doc = docs_by_id[new_doc_id]
-                old_snippet = _select_grounded_snippet(
-                    old_doc, str(item.get("old_snippet", "")), f"{topic} {old_stmt}"
-                )
-                new_snippet = _select_grounded_snippet(
-                    new_doc, str(item.get("new_snippet", "")), f"{topic} {new_stmt}"
-                )
-
-                verified_conflicts.append(
-                    {
-                        "topic": topic,
-                        "old": old_stmt,
-                        "new": new_stmt,
-                        "explanation": explanation,
-                        "old_source": {
-                            "doc_id": old_doc_id,
-                            "title": str(old_doc.get("title", "Untitled Document")),
-                            "snippet": old_snippet,
-                        },
-                        "new_source": {
-                            "doc_id": new_doc_id,
-                            "title": str(new_doc.get("title", "Untitled Document")),
-                            "snippet": new_snippet,
-                        },
-                    }
-                )
+            verified_conflicts.append(
+                {
+                    "topic": topic,
+                    "old": old_stmt,
+                    "new": new_stmt,
+                    "explanation": explanation,
+                    "old_source": {
+                        "doc_id": old_doc_id,
+                        "title": str(old_doc.get("title", "Untitled Document")),
+                        "snippet": old_snippet,
+                    },
+                    "new_source": {
+                        "doc_id": new_doc_id,
+                        "title": str(new_doc.get("title", "Untitled Document")),
+                        "snippet": new_snippet,
+                    },
+                }
+            )
 
     if conflicts_cache is not None:
         conflicts_cache[cache_key] = verified_conflicts

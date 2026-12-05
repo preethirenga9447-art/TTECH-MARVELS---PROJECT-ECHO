@@ -207,8 +207,9 @@
   function openMemoryModal(memId) {
     const rec = global.EchoStore.findMemoryById(memId);
     if (!rec) return;
+    const originBadge = rec.isRemote ? 'BACKEND API' : rec.isDemo ? 'SAMPLE DEMO PREVIEW' : 'USER ADDED';
     openModal({
-      eyebrow: `${rec.typeLabel} • ${rec.project} • ${rec.isDemo ? 'SAMPLE DEMO DATA' : 'USER ADDED'}`,
+      eyebrow: `${rec.typeLabel} • ${rec.project} • ${originBadge}`,
       title: rec.title,
       blocks: [
         {
@@ -269,16 +270,39 @@
     });
   }
 
+  function formatConflictSourceLabel(src) {
+    if (!src) return '';
+    const title = src.title || src.doc_id || 'Source Document';
+    return src.doc_id ? `${title} (ID: ${src.doc_id})` : title;
+  }
+
   function openConflictModal(conflict) {
     if (!conflict) return;
+    const blocks = [
+      { heading: 'Old Decision', text: conflict.old || 'Not specified.' },
+      ...(conflict.old_source
+        ? [
+            {
+              heading: `Old Source — ${formatConflictSourceLabel(conflict.old_source)}`,
+              text: conflict.old_source.snippet || 'No supporting snippet provided.'
+            }
+          ]
+        : []),
+      { heading: 'New Decision', text: conflict.new || 'Not specified.' },
+      ...(conflict.new_source
+        ? [
+            {
+              heading: `New Source — ${formatConflictSourceLabel(conflict.new_source)}`,
+              text: conflict.new_source.snippet || 'No supporting snippet provided.'
+            }
+          ]
+        : []),
+      { heading: 'Explanation', text: conflict.explanation || 'No explanation provided.' }
+    ];
     openModal({
       eyebrow: 'POLICY / DECISION CONFLICT • GET /CONFLICTS',
       title: conflict.topic || 'Detected Conflict',
-      blocks: [
-        { heading: 'Old Decision', text: conflict.old || 'Not specified.' },
-        { heading: 'New Decision', text: conflict.new || 'Not specified.' },
-        { heading: 'Explanation', text: conflict.explanation || 'No explanation provided.' }
-      ],
+      blocks,
       footerButtons: [
         {
           label: 'Ask AI About This Conflict →',
@@ -342,9 +366,9 @@
     const connected = global.EchoStore.backend.isConnected();
     const demoOn = snapshot.settings.showDemoCorpus;
 
-    let modeLabel = 'DEMO + LOCAL MODE';
-    let sidebarText = 'Demo Corpus + Local Browser Memory';
-    let heroState = 'Local / Demo';
+    let modeLabel = 'DEMO PREVIEW MODE';
+    let sidebarText = 'Sample Demo Preview (Backend Disconnected)';
+    let heroState = 'Preview / Local';
 
     if (!demoOn) {
       modeLabel = 'LOCAL ONLY MODE';
@@ -399,8 +423,18 @@
       ? 'Backend error — unable to load documents'
       : `${m.remoteDocumentCount} backend indexed • ${m.localDocumentCount} local`;
 
-    document.getElementById('metricTotalRecords').textContent = m.totalRecords;
-    document.getElementById('metricRecordsSub').textContent = `${m.localRecordCount} added by you • ${m.totalRecords - m.localRecordCount} archive`;
+    const connected = global.EchoStore.backend.isConnected();
+    const recordsLoading = timelineState.loading && !timelineState.loaded && m.totalRecords === 0;
+    document.getElementById('metricTotalRecords').textContent = recordsLoading ? '…' : m.totalRecords;
+    document.getElementById('metricRecordsSub').textContent = recordsLoading
+      ? 'Loading knowledge records from backend...'
+      : connected
+      ? `${m.remoteRecordCount} from backend • ${m.localRecordCount} local`
+      : m.demoRecordCount > 0
+      ? `${m.localRecordCount} local • ${m.demoRecordCount} demo preview`
+      : timelineState.error
+      ? 'Backend unavailable — no live records'
+      : `${m.localRecordCount} local • live data unavailable`;
 
     document.getElementById('metricTotalDecisions').textContent = timelineState.loading && !timelineState.loaded ? '…' : m.totalDecisions;
     document.getElementById('metricDecisionsSub').textContent = timelineState.loading
@@ -537,7 +571,8 @@
           <h3>${escapeHtml(c.topic)}</h3>
           <p class="insight-headline">${escapeHtml(c.explanation)}</p>
           <div class="insight-evidence-box">
-            <strong>Old:</strong> ${escapeHtml(c.old)} &nbsp;|&nbsp; <strong>New:</strong> ${escapeHtml(c.new)}
+            <div><strong>Old:</strong> ${escapeHtml(c.old)}${c.old_source ? ` <em>(${escapeHtml(formatConflictSourceLabel(c.old_source))})</em>` : ''}</div>
+            <div><strong>New:</strong> ${escapeHtml(c.new)}${c.new_source ? ` <em>(${escapeHtml(formatConflictSourceLabel(c.new_source))})</em>` : ''}</div>
           </div>
           <div class="insight-actions">
             <button type="button" class="btn-secondary-sm" data-open-conflict="${escapeHtml(c.id)}">Inspect Conflict →</button>
@@ -673,6 +708,15 @@
       );
     });
 
+    if (snapshot.memoryRecords.length === 0) {
+      const connected = global.EchoStore.backend.isConnected();
+      const emptyMsg = connected
+        ? 'No live organizational memory records available yet. Upload a document or run discovery to populate records.'
+        : 'No live knowledge records available while backend is disconnected. Connect the backend in Settings or enable the optional Demo Preview.';
+      grid.innerHTML = `<div class="glass-panel panel-box"><div class="api-state-box"><span>${emptyMsg}</span></div></div>`;
+      return;
+    }
+
     if (filtered.length === 0) {
       grid.innerHTML = '<div class="glass-panel panel-box"><p class="muted-text">No organizational memory records match your search or category filter.</p></div>';
       return;
@@ -680,11 +724,14 @@
 
     grid.innerHTML = filtered
       .map(
-        (rec) => `
+        (rec) => {
+          const chipClass = rec.isDemo ? 'demo-chip' : 'local-chip';
+          const chipLabel = rec.isRemote ? 'Backend API' : rec.isDemo ? 'Demo Preview' : 'User Added';
+          return `
         <article class="memory-card glass-panel">
           <div class="memory-card-top">
             <span class="memory-type-badge">${escapeHtml(rec.typeLabel)}</span>
-            <span class="${rec.isDemo ? 'demo-chip' : 'local-chip'}">${rec.isDemo ? 'Demo Corpus' : 'User Added'}</span>
+            <span class="${chipClass}">${chipLabel}</span>
           </div>
           <h3>${escapeHtml(rec.title)}</h3>
           <p>${escapeHtml(rec.summary)}</p>
@@ -701,13 +748,14 @@
           <div class="card-footer-actions">
             <button type="button" class="btn-secondary-sm" data-open-memory="${rec.id}">View Full Context →</button>
             ${
-              !rec.isDemo
+              !rec.isDemo && !rec.isRemote
                 ? `<button type="button" class="btn-ghost-sm" data-delete-memory="${rec.id}">Remove</button>`
                 : `<span class="doc-meta-sub">${escapeHtml(rec.sourceDocName)}</span>`
             }
           </div>
         </article>
-      `
+      `;
+        }
       )
       .join('');
   }
@@ -872,7 +920,21 @@
           <h3>${escapeHtml(conflict.topic)}</h3>
           <div class="insight-evidence-box">
             <div><strong>Old Decision:</strong> ${escapeHtml(conflict.old || 'Not specified.')}</div>
+            ${
+              conflict.old_source
+                ? `<div><strong>Old Source:</strong> ${escapeHtml(formatConflictSourceLabel(conflict.old_source))}${
+                    conflict.old_source.snippet ? ` — "${escapeHtml(conflict.old_source.snippet)}"` : ''
+                  }</div>`
+                : ''
+            }
             <div><strong>New Decision:</strong> ${escapeHtml(conflict.new || 'Not specified.')}</div>
+            ${
+              conflict.new_source
+                ? `<div><strong>New Source:</strong> ${escapeHtml(formatConflictSourceLabel(conflict.new_source))}${
+                    conflict.new_source.snippet ? ` — "${escapeHtml(conflict.new_source.snippet)}"` : ''
+                  }</div>`
+                : ''
+            }
           </div>
           <p class="insight-desc">${escapeHtml(conflict.explanation || 'No explanation provided.')}</p>
           <div class="insight-actions">

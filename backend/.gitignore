@@ -16,5 +16,8 @@ __pycache__/
 # Logs
 *.log
 
+# Evaluation datasets
+eval_data/
+
 # IDE
 .vscode/

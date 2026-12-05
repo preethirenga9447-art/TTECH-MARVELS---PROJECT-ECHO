@@ -15,7 +15,7 @@
   const STORAGE_KEY = 'project_echo_workspace_v2';
 
   const DEFAULT_SETTINGS = {
-    showDemoCorpus: true,
+    showDemoCorpus: false,
     strictCitationMode: true,
     autoDetectContradictions: true,
     reducedMotion: false,
@@ -440,12 +440,127 @@
     }
   }
 
+  function getLiveBackendMemoryRecords() {
+    const docsByTitle = new Map();
+    remoteState.documents.items.forEach((doc) => {
+      if (doc.title && !docsByTitle.has(doc.title)) {
+        docsByTitle.set(doc.title, doc);
+      }
+    });
+
+    const records = [];
+
+    remoteState.timeline.items.forEach((item, idx) => {
+      const matchedDoc = docsByTitle.get(item.source);
+      const decisionText = String(item.decision || '').trim();
+      const reasonText = String(item.reason || '').trim();
+      const statusText = String(item.status || 'active').toLowerCase();
+      records.push({
+        id: `mem-remote-decision-${idx}-${matchedDoc?.doc_id || 'doc'}`,
+        type: 'decision',
+        typeLabel: statusText === 'superseded' ? 'Superseded Decision' : 'Extracted Decision',
+        title: decisionText || 'Extracted Organizational Decision',
+        project: matchedDoc?.project || 'Backend Repository',
+        team: matchedDoc?.author || 'Backend Extraction',
+        date: String(item.date || matchedDoc?.date || '—'),
+        sourceDocId: matchedDoc?.id || null,
+        sourceDocName: String(item.source || 'Backend Document'),
+        isDemo: false,
+        isRemote: true,
+        summary: reasonText || `Extracted from ${item.source || 'backend document'} (${statusText}).`,
+        details: [
+          decisionText ? `Decision: ${decisionText}` : '',
+          reasonText ? `Rationale: ${reasonText}` : '',
+          `Status: ${statusText}`,
+          item.source ? `Source: ${item.source}` : ''
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        tags: [matchedDoc?.project, statusText]
+          .map((t) => String(t || '').trim().toLowerCase())
+          .filter(Boolean)
+      });
+    });
+
+    remoteState.discover.alerts.forEach((alert, idx) => {
+      const src = alert.source || {};
+      const matchedDoc = remoteState.documents.items.find((d) => d.doc_id === src.doc_id) || docsByTitle.get(src.title);
+      records.push({
+        id: `mem-remote-discover-${idx}-${src.doc_id || 'src'}`,
+        type: 'solution',
+        typeLabel: 'Discovered Solution',
+        title: String(alert.title || 'Discovered Historical Solution'),
+        project: matchedDoc?.project || 'Cross-Project Discovery',
+        team: matchedDoc?.author || 'Backend Discovery',
+        date: matchedDoc?.date || '—',
+        sourceDocId: matchedDoc?.id || src.doc_id || null,
+        sourceDocName: String(src.title || src.doc_id || 'Backend Document'),
+        isDemo: false,
+        isRemote: true,
+        summary: String(alert.why_relevant || alert.solution || ''),
+        details: [
+          alert.why_relevant ? `Relevance: ${alert.why_relevant}` : '',
+          alert.solution ? `Solution: ${alert.solution}` : '',
+          src.snippet ? `Evidence (${src.title || src.doc_id}): ${src.snippet}` : ''
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        tags: [matchedDoc?.project, 'discovery']
+          .map((t) => String(t || '').trim().toLowerCase())
+          .filter(Boolean)
+      });
+    });
+
+    remoteState.conflicts.items.forEach((conflict, idx) => {
+      const srcLabel = [conflict.old_source?.title, conflict.new_source?.title].filter(Boolean).join(' vs ');
+      records.push({
+        id: `mem-remote-conflict-${idx}`,
+        type: 'update',
+        typeLabel: 'Policy Conflict',
+        title: String(conflict.topic || 'Detected Conflict'),
+        project: 'Cross-Document Governance',
+        team: 'Conflict Detection',
+        date: '—',
+        sourceDocId: conflict.new_source?.doc_id || conflict.old_source?.doc_id || null,
+        sourceDocName: srcLabel || 'GET /conflicts',
+        isDemo: false,
+        isRemote: true,
+        summary: String(conflict.explanation || `${conflict.old} vs ${conflict.new}`),
+        details: [
+          conflict.old ? `Old: ${conflict.old}` : '',
+          conflict.new ? `New: ${conflict.new}` : '',
+          conflict.explanation ? `Explanation: ${conflict.explanation}` : ''
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        tags: ['conflict']
+      });
+    });
+
+    return records;
+  }
+
+  function isLiveBackendAvailable() {
+    return (
+      EchoBackendAdapter.isConnected() ||
+      remoteState.documents.loaded ||
+      remoteState.timeline.loaded ||
+      remoteState.conflicts.loaded
+    );
+  }
+
   function getMemoryRecords() {
+    if (isLiveBackendAvailable()) {
+      return [...state.localMemoryRecords, ...getLiveBackendMemoryRecords()];
+    }
     const demo = state.settings.showDemoCorpus ? global.ECHO_DEMO_DATA.memoryRecords : [];
     return [...state.localMemoryRecords, ...demo];
   }
 
   function getInsights() {
+    if (isLiveBackendAvailable()) {
+      return [];
+    }
     const demo = state.settings.showDemoCorpus ? global.ECHO_DEMO_DATA.insights : [];
     return demo.map((ins) => ({
       ...ins,
@@ -454,12 +569,18 @@
   }
 
   function getActivities() {
+    if (isLiveBackendAvailable()) {
+      return [...state.localActivities];
+    }
     const demo = state.settings.showDemoCorpus ? global.ECHO_DEMO_DATA.activities : [];
     return [...state.localActivities, ...demo];
   }
 
   function getMetrics() {
     const docs = getDocuments();
+    const liveBackend = isLiveBackendAvailable();
+    const liveRecords = liveBackend ? getLiveBackendMemoryRecords() : [];
+    const demoRecords = !liveBackend && state.settings.showDemoCorpus ? global.ECHO_DEMO_DATA.memoryRecords : [];
     const records = getMemoryRecords();
 
     const localExtracted = state.localDocuments.filter((d) => d.statusType === 'local_parsed').length;
@@ -476,6 +597,8 @@
       localDocumentCount: state.localDocuments.length,
       localRecordCount: state.localMemoryRecords.length,
       remoteDocumentCount,
+      remoteRecordCount: liveRecords.length,
+      demoRecordCount: demoRecords.length,
       remoteDecisionCount,
       remoteConflictCount: remoteState.conflicts.items.length,
       remoteDiscoverCount: remoteState.discover.alerts.length,

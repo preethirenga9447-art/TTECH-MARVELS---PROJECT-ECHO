@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
+from fake_supabase import FakeSupabaseClient  # noqa: E402
 import main  # noqa: E402
 from rag_service import retrieve_relevant_chunks  # noqa: E402
 
@@ -36,12 +37,18 @@ class FakeGenAIClient:
 
 class EchoBackendDiscoverTests(unittest.TestCase):
     def setUp(self):
-        main.documents_store.clear()
+        self.fake_db = FakeSupabaseClient()
+        main.timeline_cache.clear()
+        main.conflicts_cache.clear()
+        main.app.state.supabase_client_factory = lambda: self.fake_db
         main.app.state.genai_client_factory = main.create_genai_client
         self.client = TestClient(main.app)
 
     def tearDown(self):
-        main.documents_store.clear()
+        self.fake_db.reset()
+        main.timeline_cache.clear()
+        main.conflicts_cache.clear()
+        main.app.state.supabase_client_factory = None
         main.app.state.genai_client_factory = main.create_genai_client
 
     def test_empty_issue_text_rejected(self):
@@ -126,7 +133,8 @@ class EchoBackendDiscoverTests(unittest.TestCase):
             files={"file": ("beta.txt", b"Redis cache eviction policy tuned for memory.", "text/plain")},
             data={"project": "Project Beta", "author": "Maya", "date": "2025-07-01"},
         )
-        alpha_only = retrieve_relevant_chunks("Redis cache", main.documents_store, project_filter="Project Alpha")
+        corpus = main.get_store().load_documents_corpus()
+        alpha_only = retrieve_relevant_chunks("Redis cache", corpus, project_filter="Project Alpha")
         self.assertEqual(len(alpha_only), 1)
         self.assertEqual(alpha_only[0]["project"], "Project Alpha")
 

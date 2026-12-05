@@ -344,9 +344,22 @@ export async function getTimeline(project = '') {
   }));
 }
 
+function normalizeConflictSource(src) {
+  if (!src || typeof src !== 'object') return null;
+  const docId = String(src.doc_id ?? '').trim();
+  const title = String(src.title ?? '').trim();
+  const snippet = String(src.snippet ?? '').trim();
+  if (!docId && !title && !snippet) return null;
+  return {
+    doc_id: docId,
+    title: title || docId || 'Source Document',
+    snippet
+  };
+}
+
 /**
  * 6. GET /conflicts
- * Response: [{topic, old, new, explanation}]
+ * Response: [{topic, old, new, explanation, old_source?, new_source?}]
  */
 export async function getConflicts() {
   const data = await request('/conflicts', { method: 'GET' });
@@ -362,7 +375,9 @@ export async function getConflicts() {
     topic: String(item?.topic || 'Policy / Decision Conflict'),
     old: String(item?.old || ''),
     new: String(item?.new || ''),
-    explanation: String(item?.explanation || '')
+    explanation: String(item?.explanation || ''),
+    old_source: normalizeConflictSource(item?.old_source),
+    new_source: normalizeConflictSource(item?.new_source)
   }));
 }
 
