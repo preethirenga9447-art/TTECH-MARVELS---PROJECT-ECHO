@@ -170,7 +170,7 @@
                 </div>
                 <div class="echo-core-meta">
                   <div><span>Projects Linked</span><strong>4 Active</strong></div>
-                  <div><span>Conflicts Flagged</span><strong>1 Policy</strong></div>
+                  <div><span>Conflicts Flagged</span><strong id="heroConflictsCount">—</strong></div>
                   <div><span>Backend API</span><strong id="heroApiState">Local / Demo</strong></div>
                 </div>
               </div>
@@ -272,7 +272,7 @@
               <h2>Knowledge Ingestion &amp; Document Hub</h2>
               <p>Upload PDF, DOCX, and TXT files or capture meeting notes, reports, and technical decisions.</p>
             </div>
-            <span class="transparency-note">TXT parsed locally • PDF/DOCX queued cleanly for backend</span>
+            <span class="transparency-note">Connected to FastAPI Ingestion (POST /upload)</span>
           </div>
 
           <div class="upload-layout">
@@ -280,7 +280,7 @@
             <div class="glass-panel panel-box">
               <h3>☁ Upload Organizational Documents</h3>
               <p class="muted-text">
-                Select a category and project tag, then drag and drop files. Text files (<code>.txt</code>) are extracted immediately in-browser for keyword search; binary files (<code>.pdf</code>, <code>.docx</code>) are logged honestly as <em>Uploaded (Pending Backend Extraction)</em>.
+                Provide project, author, and date metadata, then drag and drop files to upload and chunk via the FastAPI backend (<code>POST /upload</code>).
               </p>
 
               <div class="form-row-2">
@@ -296,7 +296,18 @@
                 </label>
                 <label class="field">
                   <span>Related Project</span>
-                  <input id="uploadProject" type="text" value="Project Helios" placeholder="e.g. Project Atlas">
+                  <input id="uploadProject" type="text" value="Project Helios" placeholder="e.g. Project Atlas" required>
+                </label>
+              </div>
+
+              <div class="form-row-2">
+                <label class="field">
+                  <span>Author</span>
+                  <input id="uploadAuthor" type="text" placeholder="e.g. Maya Lin" required>
+                </label>
+                <label class="field">
+                  <span>Document Date</span>
+                  <input id="uploadDate" type="date" required>
                 </label>
               </div>
 
@@ -309,13 +320,14 @@
                 <div class="supported-formats">SUPPORTED FORMATS: PDF • DOCX • TXT</div>
               </div>
               <div id="uploadFeedback" class="feedback-banner" hidden></div>
+              <div id="uploadAlertsBox" class="feedback-banner is-warn" hidden></div>
             </div>
 
             <!-- Manual Knowledge Entry Form -->
             <div class="glass-panel panel-box">
               <h3>✍ Add Meeting Notes, Reports &amp; Text</h3>
               <p class="muted-text">
-                Capture decisions, retrospectives, or technical fixes directly. Saved locally and immediately searchable by Organizational Memory &amp; AI Assistant.
+                Capture decisions, retrospectives, or technical fixes directly and ingest them into the FastAPI backend (<code>POST /upload</code>).
               </p>
 
               <form id="manualEntryForm" class="stack-form">
@@ -343,7 +355,7 @@
                     <input id="noteTitle" type="text" placeholder="e.g. Q2 Cache Architecture Alignment" required>
                   </label>
                   <label class="field">
-                    <span>Team / Owner</span>
+                    <span>Author / Team</span>
                     <input id="noteTeam" type="text" placeholder="e.g. Core Backend" required>
                   </label>
                 </div>
@@ -353,14 +365,21 @@
                   <textarea id="noteContent" rows="4" placeholder="Write the decision reasoning, meeting summary, or technical solution..." required></textarea>
                 </label>
 
-                <label class="field">
-                  <span>Tags (comma-separated)</span>
-                  <input id="noteTags" type="text" placeholder="e.g. caching, redis, latency">
-                </label>
+                <div class="form-row-2">
+                  <label class="field">
+                    <span>Date</span>
+                    <input id="noteDate" type="date" required>
+                  </label>
+                  <label class="field">
+                    <span>Tags (comma-separated)</span>
+                    <input id="noteTags" type="text" placeholder="e.g. caching, redis, latency">
+                  </label>
+                </div>
 
                 <div class="form-actions">
-                  <button type="submit" class="btn-primary">Save to Organizational Memory</button>
+                  <button id="manualSubmitBtn" type="submit" class="btn-primary">Upload to Organizational Memory</button>
                 </div>
+                <div id="manualEntryFeedback" class="feedback-banner" hidden></div>
               </form>
             </div>
           </div>
@@ -376,12 +395,14 @@
                 <input id="docSearchInput" type="search" class="compact-input" placeholder="Filter documents...">
                 <select id="docCategoryFilter" class="compact-select">
                   <option value="all">All Categories</option>
+                  <option value="Indexed Document">Indexed Document</option>
                   <option value="Architecture Decision">Architecture Decision</option>
                   <option value="Meeting Notes">Meeting Notes</option>
                   <option value="Incident Report">Incident Report</option>
                   <option value="Technical Spec">Technical Spec</option>
                   <option value="Project Update">Project Update</option>
                 </select>
+                <button id="refreshDocsBtn" type="button" class="btn-ghost-sm">↻ Refresh</button>
               </div>
             </div>
             <div id="documentsTableWrap" class="table-wrap"></div>
@@ -492,7 +513,29 @@
               <h2>✦ Forgotten Knowledge Discovery</h2>
               <p>Rediscover past solutions, surface historical decision reminders, and detect contradictory organizational policies.</p>
             </div>
-            <span class="transparency-note">Demo Insight Engine Preview</span>
+            <span class="transparency-note">Connected to FastAPI Discovery (POST /discover)</span>
+          </div>
+
+          <div class="glass-panel panel-box" style="margin-bottom: 18px;">
+            <h3>✦ Search Historical Solutions for a Current Issue</h3>
+            <p class="muted-text">Describe a technical issue or blocker and optionally specify the active project to surface relevant past solutions from organizational memory.</p>
+
+            <form id="discoverForm" class="stack-form">
+              <div class="form-row-2">
+                <label class="field">
+                  <span>Active Project</span>
+                  <input id="discoverProject" type="text" placeholder="e.g. Project Gamma">
+                </label>
+                <label class="field">
+                  <span>Issue Description</span>
+                  <input id="discoverIssueText" type="text" placeholder="e.g. Our API response time is very slow." required>
+                </label>
+              </div>
+              <div class="form-actions">
+                <button id="discoverSubmitBtn" type="submit" class="btn-primary">Discover Related Knowledge →</button>
+              </div>
+              <div id="discoverFeedback" class="feedback-banner" hidden></div>
+            </form>
           </div>
 
           <div class="glass-panel filter-toolbar">
@@ -508,20 +551,41 @@
           </div>
 
           <div id="insightsGrid" class="insights-grid"></div>
+
+          <section id="conflictsSection" class="glass-panel panel-box mt-24">
+            <div class="panel-head">
+              <div>
+                <h3>⚠ Contradictions &amp; Policy Conflicts</h3>
+                <p>Conflicting historical and updated organizational decisions detected by the FastAPI backend (<code>GET /conflicts</code>).</p>
+              </div>
+              <button id="refreshConflictsBtn" type="button" class="btn-ghost-sm">↻ Refresh Conflicts</button>
+            </div>
+            <div id="conflictsGrid" class="insights-grid"></div>
+          </section>
         </section>
 
-        <!-- 7. ACTIVITY HISTORY VIEW -->
+        <!-- 7. ACTIVITY HISTORY / DECISION TIMELINE VIEW -->
         <section id="view-activity" class="view-section" hidden>
           <div class="section-header">
             <div>
-              <h2>◷ Activity History &amp; Memory Timeline</h2>
-              <p>Chronological log of live workspace additions and pre-loaded demo intelligence events.</p>
+              <h2>◷ Decision Timeline &amp; Activity History</h2>
+              <p>Chronological organizational decisions, reasoning, source citations, and status from the FastAPI backend (<code>GET /timeline?project=</code>).</p>
             </div>
             <div class="filter-pills" id="activityFilterPills">
-              <button type="button" class="pill active" data-act-filter="all">All Events</button>
-              <button type="button" class="pill" data-act-filter="local">My Session Actions</button>
-              <button type="button" class="pill" data-act-filter="demo">Demo Corpus</button>
+              <button type="button" class="pill active" data-act-filter="all">All Statuses</button>
+              <button type="button" class="pill" data-act-filter="active">Active</button>
+              <button type="button" class="pill" data-act-filter="superseded">Superseded</button>
             </div>
+          </div>
+
+          <div class="glass-panel filter-toolbar">
+            <form id="timelineFilterForm" class="inline-filters" style="width:100%; align-items:center;">
+              <input id="timelineProjectInput" type="search" list="timelineProjectOptions" class="toolbar-search" placeholder="Filter by project (e.g. Project Atlas) or leave blank for all...">
+              <datalist id="timelineProjectOptions"></datalist>
+              <button id="timelineApplyBtn" type="submit" class="btn-primary-sm">Filter Project</button>
+              <button id="timelineResetBtn" type="button" class="btn-ghost-sm">All Projects</button>
+              <button id="refreshTimelineBtn" type="button" class="btn-ghost-sm">↻ Refresh</button>
+            </form>
           </div>
 
           <div class="glass-panel panel-box">
@@ -648,10 +712,11 @@
     </div>
   </div>
 
-  <script defer src="js/data.js"></script>
-  <script defer src="js/store.js"></script>
-  <script defer src="js/assistant.js"></script>
-  <script defer src="js/graph.js"></script>
-  <script defer src="js/app.js"></script>
+  <script type="module" src="./js/data.js"></script>
+  <script type="module" src="./js/api.js"></script>
+  <script type="module" src="./js/store.js"></script>
+  <script type="module" src="./js/assistant.js"></script>
+  <script type="module" src="./js/graph.js"></script>
+  <script type="module" src="./js/app.js"></script>
 </body>
 </html>

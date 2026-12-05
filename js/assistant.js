@@ -84,8 +84,12 @@
       ];
     }
     if (topSources.length > 0) {
+      const leadTitle = topSources[0]?.title || topSources[0]?.docName;
+      const dynamicPrompt = leadTitle
+        ? `Summarize other key takeaways from ${leadTitle}`
+        : 'What decision did our team make about cloud storage in the previous project?';
       return [
-        'What decision did our team make about cloud storage in the previous project?',
+        dynamicPrompt,
         'Are there any contradictory or outdated organizational policies?',
         'How did Project Alpha solve the Redis cache timeout issue?'
       ];
@@ -257,6 +261,7 @@
   }
 
   global.EchoAssistant = {
-    query: queryOrganizationalMemory
+    query: queryOrganizationalMemory,
+    buildFollowUps
   };
 })(window);

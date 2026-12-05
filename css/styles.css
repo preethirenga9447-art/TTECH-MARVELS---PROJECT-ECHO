@@ -1134,6 +1134,38 @@ code {
   color: #fef3c7;
 }
 
+.feedback-banner.is-error {
+  background: rgba(251, 113, 133, 0.14);
+  border-color: rgba(251, 113, 133, 0.4);
+  color: #ffe4e6;
+}
+
+.api-state-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-soft);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.api-state-box.is-error {
+  background: rgba(251, 113, 133, 0.1);
+  border-color: rgba(251, 113, 133, 0.38);
+  color: #ffe4e6;
+}
+
+.api-state-box.is-loading {
+  background: rgba(56, 189, 248, 0.08);
+  border-color: rgba(56, 189, 248, 0.3);
+  color: #e0f2fe;
+}
+
 /* TABLE */
 .inline-filters {
   display: flex;
