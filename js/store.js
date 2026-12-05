@@ -58,6 +58,81 @@
     settings: Object.assign({}, DEFAULT_SETTINGS, saved.settings || {})
   };
 
+  const remoteState = {
+    documents: {
+      loading: false,
+      loaded: false,
+      error: null,
+      items: []
+    },
+    upload: {
+      loading: false,
+      error: null,
+      lastResult: null
+    },
+    ask: {
+      loading: false,
+      error: null
+    },
+    discover: {
+      loading: false,
+      loaded: false,
+      error: null,
+      lastQuery: null,
+      alerts: []
+    },
+    timeline: {
+      loading: false,
+      loaded: false,
+      error: null,
+      project: '',
+      items: []
+    },
+    conflicts: {
+      loading: false,
+      loaded: false,
+      error: null,
+      items: []
+    }
+  };
+
+  function inferDocumentFormat(title) {
+    const ext = String(title || '').split('.').pop()?.toUpperCase();
+    if (ext && ext.length <= 5 && ext !== String(title || '').toUpperCase()) {
+      return ext;
+    }
+    return 'DOC';
+  }
+
+  function mapBackendDocument(doc) {
+    const docId = String(doc?.doc_id ?? '');
+    const title = String(doc?.title || 'Untitled Document');
+    const project = String(doc?.project || 'Unassigned');
+    const author = String(doc?.author || 'Unknown');
+    const date = String(doc?.date || '—');
+
+    return {
+      id: docId || title,
+      doc_id: docId,
+      name: title,
+      title,
+      format: inferDocumentFormat(title),
+      size: 'Backend',
+      category: 'Indexed Document',
+      project,
+      team: author,
+      author,
+      date,
+      status: 'Indexed (Backend)',
+      statusType: 'indexed',
+      isDemo: false,
+      isRemote: true,
+      summary: `Project: ${project} • Author: ${author} • Date: ${date}`,
+      excerpt: `Document ID: ${docId || '—'}\nTitle: ${title}\nProject: ${project}\nAuthor: ${author}\nDate: ${date}`,
+      tags: [project.toLowerCase(), author.toLowerCase()].filter(Boolean)
+    };
+  }
+
   function persist() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -68,8 +143,10 @@
 
   const listeners = new Set();
 
-  function notify() {
-    persist();
+  function notify(shouldPersist = true) {
+    if (shouldPersist) {
+      persist();
+    }
     listeners.forEach((cb) => {
       try {
         cb(getSnapshot());
@@ -80,8 +157,287 @@
   }
 
   function getDocuments() {
-    const demo = state.settings.showDemoCorpus ? global.ECHO_DEMO_DATA.documents : [];
-    return [...state.localDocuments, ...demo];
+    return [...state.localDocuments, ...remoteState.documents.items];
+  }
+
+  async function loadDocuments() {
+    if (!global.EchoAPI || typeof global.EchoAPI.getDocuments !== 'function') {
+      remoteState.documents.error = 'API service (js/api.js) is not initialized.';
+      notify(false);
+      return [];
+    }
+
+    remoteState.documents.loading = true;
+    remoteState.documents.error = null;
+    notify(false);
+
+    try {
+      const docs = await global.EchoAPI.getDocuments();
+      remoteState.documents.items = docs.map(mapBackendDocument);
+      remoteState.documents.loaded = true;
+      remoteState.documents.error = null;
+      return remoteState.documents.items;
+    } catch (err) {
+      remoteState.documents.items = [];
+      remoteState.documents.loaded = false;
+      remoteState.documents.error = err?.message || 'Failed to fetch documents from backend.';
+      return [];
+    } finally {
+      remoteState.documents.loading = false;
+      notify(false);
+    }
+  }
+
+  async function uploadDocumentToBackend({ file, project, author, date }) {
+    if (!global.EchoAPI || typeof global.EchoAPI.uploadDocument !== 'function') {
+      const msg = 'API service (js/api.js) is not initialized.';
+      remoteState.upload.error = msg;
+      notify(false);
+      throw new Error(msg);
+    }
+
+    remoteState.upload.loading = true;
+    remoteState.upload.error = null;
+    notify(false);
+
+    try {
+      const result = await global.EchoAPI.uploadDocument({ file, project, author, date });
+      remoteState.upload.lastResult = {
+        ...result,
+        fileName: file.name,
+        project,
+        author,
+        date
+      };
+      addActivity({
+        type: 'document',
+        title: `Uploaded ${file.name} to Backend`,
+        detail: `Project: ${project} • Author: ${author} • doc_id: ${result.doc_id} • ${result.chunks} chunk(s)`
+      });
+      notify(true);
+      await Promise.allSettled([
+        loadDocuments(),
+        loadTimeline(remoteState.timeline.project),
+        loadConflicts()
+      ]);
+      return result;
+    } catch (err) {
+      remoteState.upload.error = err?.message || 'Upload failed.';
+      notify(false);
+      throw err;
+    } finally {
+      remoteState.upload.loading = false;
+      notify(false);
+    }
+  }
+
+  async function askAssistant(questionText) {
+    const cleanQuestion = String(questionText || '').trim();
+    if (!cleanQuestion) return null;
+    if (remoteState.ask.loading) return null;
+
+    if (!global.EchoAPI || typeof global.EchoAPI.askQuestion !== 'function') {
+      const msg = 'API service (js/api.js) is not initialized.';
+      remoteState.ask.error = msg;
+      appendChatMessage({ role: 'user', text: cleanQuestion });
+      appendChatMessage({ role: 'assistant', isError: true, errorMessage: msg, question: cleanQuestion });
+      return null;
+    }
+
+    const historyPayload = state.chatHistory
+      .filter((msg) => !msg.isError && (msg.role === 'user' || msg.role === 'assistant'))
+      .map((msg) => ({
+        role: msg.role,
+        content:
+          msg.role === 'user'
+            ? String(msg.text || '')
+            : String(msg.response?.answer || msg.response?.answerParagraphs?.join('\n\n') || '')
+      }))
+      .filter((m) => m.content.trim().length > 0);
+
+    appendChatMessage({ role: 'user', text: cleanQuestion });
+    remoteState.ask.loading = true;
+    remoteState.ask.error = null;
+    notify(false);
+
+    try {
+      const res = await global.EchoAPI.askQuestion({
+        question: cleanQuestion,
+        history: historyPayload
+      });
+
+      const answerText = String(res.answer || '').trim();
+      const paragraphs = answerText
+        ? answerText
+            .split(/\n{2,}|\r?\n/)
+            .map((p) => p.trim())
+            .filter(Boolean)
+        : ['No answer text was returned by the backend for this question.'];
+
+      const mappedSources = (res.sources || []).map((s) => ({
+        doc_id: s.doc_id,
+        title: s.title,
+        snippet: s.snippet,
+        docId: s.doc_id,
+        id: s.doc_id,
+        docName: s.title,
+        relevantInfo: s.snippet,
+        isRemote: true
+      }));
+
+      const followUps =
+        global.EchoAssistant && typeof global.EchoAssistant.buildFollowUps === 'function'
+          ? global.EchoAssistant.buildFollowUps(mappedSources, cleanQuestion)
+          : [];
+
+      const response = {
+        answer: answerText,
+        grounded: mappedSources.length > 0 && answerText.length > 0,
+        modeLabel: mappedSources.length > 0 ? 'FastAPI Grounded Answer' : 'Backend Response (No Citations)',
+        answerTitle: answerText
+          ? mappedSources.length > 0
+            ? 'Synthesized Organizational Memory'
+            : 'Echo Assistant Response'
+          : 'Empty Response Returned',
+        answerParagraphs: paragraphs,
+        sources: mappedSources,
+        followUps
+      };
+
+      remoteState.ask.error = null;
+      appendChatMessage({ role: 'assistant', response });
+      return response;
+    } catch (err) {
+      const msg = err?.message || 'Failed to get an answer from the FastAPI backend.';
+      remoteState.ask.error = msg;
+      appendChatMessage({
+        role: 'assistant',
+        isError: true,
+        errorMessage: msg,
+        question: cleanQuestion
+      });
+      return null;
+    } finally {
+      remoteState.ask.loading = false;
+      notify(false);
+    }
+  }
+
+  async function discoverKnowledge({ issue_text, project = '' }) {
+    const cleanIssue = String(issue_text || '').trim();
+    const cleanProject = String(project || '').trim();
+    if (!cleanIssue) {
+      remoteState.discover.error = 'Please enter an issue description before running discovery.';
+      notify(false);
+      return [];
+    }
+
+    if (!global.EchoAPI || typeof global.EchoAPI.discoverKnowledge !== 'function') {
+      remoteState.discover.error = 'API service (js/api.js) is not initialized.';
+      remoteState.discover.alerts = [];
+      remoteState.discover.loaded = false;
+      notify(false);
+      return [];
+    }
+
+    remoteState.discover.loading = true;
+    remoteState.discover.error = null;
+    remoteState.discover.lastQuery = { issue_text: cleanIssue, project: cleanProject };
+    notify(false);
+
+    try {
+      const res = await global.EchoAPI.discoverKnowledge({
+        issue_text: cleanIssue,
+        project: cleanProject
+      });
+      remoteState.discover.alerts = (res.alerts || []).map((alert, idx) => ({
+        id: `discover-alert-${idx}-${alert?.source?.doc_id || 'src'}`,
+        ...alert
+      }));
+      remoteState.discover.loaded = true;
+      remoteState.discover.error = null;
+      addActivity({
+        type: 'insight',
+        title: `Forgotten Knowledge Discovery (${remoteState.discover.alerts.length} alert${remoteState.discover.alerts.length === 1 ? '' : 's'})`,
+        detail: `${cleanProject || 'All Projects'} • "${cleanIssue.slice(0, 72)}${cleanIssue.length > 72 ? '…' : ''}"`
+      });
+      notify(true);
+      return remoteState.discover.alerts;
+    } catch (err) {
+      remoteState.discover.alerts = [];
+      remoteState.discover.loaded = false;
+      remoteState.discover.error = err?.message || 'Failed to discover forgotten knowledge from backend.';
+      notify(false);
+      return [];
+    } finally {
+      remoteState.discover.loading = false;
+      notify(false);
+    }
+  }
+
+  async function loadTimeline(project = '') {
+    const cleanProject = String(project || '').trim();
+    if (!global.EchoAPI || typeof global.EchoAPI.getTimeline !== 'function') {
+      remoteState.timeline.error = 'API service (js/api.js) is not initialized.';
+      remoteState.timeline.items = [];
+      remoteState.timeline.loaded = false;
+      notify(false);
+      return [];
+    }
+
+    remoteState.timeline.loading = true;
+    remoteState.timeline.error = null;
+    remoteState.timeline.project = cleanProject;
+    notify(false);
+
+    try {
+      const items = await global.EchoAPI.getTimeline(cleanProject);
+      remoteState.timeline.items = items;
+      remoteState.timeline.loaded = true;
+      remoteState.timeline.error = null;
+      return items;
+    } catch (err) {
+      remoteState.timeline.items = [];
+      remoteState.timeline.loaded = false;
+      remoteState.timeline.error = err?.message || 'Failed to load decision timeline from backend.';
+      return [];
+    } finally {
+      remoteState.timeline.loading = false;
+      notify(false);
+    }
+  }
+
+  async function loadConflicts() {
+    if (!global.EchoAPI || typeof global.EchoAPI.getConflicts !== 'function') {
+      remoteState.conflicts.error = 'API service (js/api.js) is not initialized.';
+      remoteState.conflicts.items = [];
+      remoteState.conflicts.loaded = false;
+      notify(false);
+      return [];
+    }
+
+    remoteState.conflicts.loading = true;
+    remoteState.conflicts.error = null;
+    notify(false);
+
+    try {
+      const items = await global.EchoAPI.getConflicts();
+      remoteState.conflicts.items = items.map((c, idx) => ({
+        id: `conflict-${idx}`,
+        ...c
+      }));
+      remoteState.conflicts.loaded = true;
+      remoteState.conflicts.error = null;
+      return remoteState.conflicts.items;
+    } catch (err) {
+      remoteState.conflicts.items = [];
+      remoteState.conflicts.loaded = false;
+      remoteState.conflicts.error = err?.message || 'Failed to load conflicts from backend.';
+      return [];
+    } finally {
+      remoteState.conflicts.loading = false;
+      notify(false);
+    }
   }
 
   function getMemoryRecords() {
@@ -105,21 +461,25 @@
   function getMetrics() {
     const docs = getDocuments();
     const records = getMemoryRecords();
-    const insights = getInsights();
-    const decisions = records.filter((r) => r.type === 'decision');
 
     const localExtracted = state.localDocuments.filter((d) => d.statusType === 'local_parsed').length;
     const localQueued = state.localDocuments.filter((d) => d.statusType === 'pending_backend').length;
-    const demoIndexed = state.settings.showDemoCorpus ? global.ECHO_DEMO_DATA.documents.length : 0;
+    const remoteDocumentCount = remoteState.documents.items.length;
+    const remoteDecisionCount = remoteState.timeline.items.length;
+    const remoteInsightCount = remoteState.discover.alerts.length + remoteState.conflicts.items.length;
 
     return {
       totalDocuments: docs.length,
       totalRecords: records.length,
-      totalDecisions: decisions.length,
-      totalInsights: insights.length,
+      totalDecisions: remoteDecisionCount,
+      totalInsights: remoteInsightCount,
       localDocumentCount: state.localDocuments.length,
       localRecordCount: state.localMemoryRecords.length,
-      demoIndexed,
+      remoteDocumentCount,
+      remoteDecisionCount,
+      remoteConflictCount: remoteState.conflicts.items.length,
+      remoteDiscoverCount: remoteState.discover.alerts.length,
+      demoIndexed: 0,
       localExtracted,
       localQueued
     };
@@ -128,6 +488,12 @@
   function getSnapshot() {
     return {
       documents: getDocuments(),
+      documentsState: { ...remoteState.documents },
+      uploadState: { ...remoteState.upload },
+      askState: { ...remoteState.ask },
+      discoverState: { ...remoteState.discover },
+      timelineState: { ...remoteState.timeline },
+      conflictsState: { ...remoteState.conflicts },
       memoryRecords: getMemoryRecords(),
       insights: getInsights(),
       activities: getActivities(),
@@ -323,38 +689,22 @@
    */
   const EchoBackendAdapter = {
     isConnected() {
-      return Boolean(state.settings.apiEndpoint && state.settings.connectionStatus === 'connected');
+      const hasUrl = Boolean(global.EchoAPI?.getApiBaseUrl?.() || state.settings.apiEndpoint);
+      return hasUrl && (remoteState.documents.loaded || state.settings.connectionStatus === 'connected') && !remoteState.documents.error;
     },
     getConfig() {
       return {
-        apiEndpoint: state.settings.apiEndpoint,
+        apiEndpoint: global.EchoAPI?.getApiBaseUrl?.() || state.settings.apiEndpoint,
         llmProvider: state.settings.llmProvider,
         vectorStore: state.settings.vectorStore,
         storageBucket: state.settings.storageBucket
       };
     },
     async testEndpoint(endpointUrl) {
-      if (!endpointUrl || !/^https?:\/\//i.test(endpointUrl)) {
-        return { ok: false, message: 'Enter a valid http(s):// API base URL before testing.' };
+      if (global.EchoAPI && typeof global.EchoAPI.testConnection === 'function') {
+        return global.EchoAPI.testConnection(endpointUrl);
       }
-      try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3500);
-        const res = await fetch(endpointUrl.replace(/\/$/, '') + '/health', {
-          method: 'GET',
-          signal: controller.signal
-        });
-        clearTimeout(timer);
-        if (!res.ok) {
-          return { ok: false, message: `Endpoint responded with HTTP ${res.status}.` };
-        }
-        return { ok: true, message: 'Backend health check succeeded.' };
-      } catch (err) {
-        return {
-          ok: false,
-          message: 'No live backend reachable at that URL (running in Demo + Local Browser Mode).'
-        };
-      }
+      return { ok: false, message: 'API service is not loaded.' };
     }
   };
 
@@ -365,6 +715,8 @@
     },
     getSnapshot,
     getDocuments,
+    loadDocuments,
+    uploadDocumentToBackend,
     getMemoryRecords,
     getInsights,
     getActivities,
@@ -374,6 +726,10 @@
     addManualMemoryRecord,
     deleteLocalMemoryRecord,
     appendChatMessage,
+    askAssistant,
+    discoverKnowledge,
+    loadTimeline,
+    loadConflicts,
     clearChatHistory,
     toggleInsightAcknowledge,
     updateSettings,

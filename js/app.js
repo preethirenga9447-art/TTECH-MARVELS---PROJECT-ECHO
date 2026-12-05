@@ -160,16 +160,32 @@
     document.getElementById('detailModal').hidden = true;
   }
 
-  function openDocumentModal(docId) {
-    const doc = global.EchoStore.findDocumentById(docId);
+  function openDocumentModal(docId, fallbackInfo = null) {
+    const doc = global.EchoStore.findDocumentById(docId) || (fallbackInfo
+      ? {
+          id: docId,
+          doc_id: docId,
+          name: fallbackInfo.title || docId,
+          format: 'DOC',
+          category: 'Cited Source',
+          project: 'Referenced in AI Assistant',
+          author: 'Backend Repository',
+          date: '—',
+          status: 'Cited by /ask',
+          isRemote: true,
+          summary: `Source citation returned by POST /ask (doc_id: ${docId}).`,
+          excerpt: fallbackInfo.snippet || 'No additional excerpt available.'
+        }
+      : null);
     if (!doc) return;
+    const sourceBadge = doc.isRemote ? 'BACKEND REPOSITORY' : doc.isDemo ? 'SAMPLE DEMO DATA' : 'LOCAL UPLOAD';
     openModal({
-      eyebrow: `${doc.format} • ${doc.category} • ${doc.isDemo ? 'SAMPLE DEMO DATA' : 'LOCAL UPLOAD'}`,
+      eyebrow: `${doc.format} • ${doc.category} • ${sourceBadge}`,
       title: doc.name,
       blocks: [
         {
           heading: 'Metadata & Provenance',
-          html: `<p><strong>Project:</strong> ${escapeHtml(doc.project)} &nbsp;|&nbsp; <strong>Team:</strong> ${escapeHtml(doc.team)} &nbsp;|&nbsp; <strong>Date:</strong> ${escapeHtml(doc.date)} &nbsp;|&nbsp; <strong>Status:</strong> ${escapeHtml(doc.status)}</p>`
+          html: `<p><strong>Doc ID:</strong> ${escapeHtml(doc.doc_id || doc.id)} &nbsp;|&nbsp; <strong>Project:</strong> ${escapeHtml(doc.project)} &nbsp;|&nbsp; <strong>Author:</strong> ${escapeHtml(doc.author || doc.team)} &nbsp;|&nbsp; <strong>Date:</strong> ${escapeHtml(doc.date)} &nbsp;|&nbsp; <strong>Status:</strong> ${escapeHtml(doc.status)}</p>`
         },
         { heading: 'Summary', text: doc.summary },
         { heading: 'Extracted / Indexed Excerpt', text: doc.excerpt }
@@ -210,6 +226,70 @@
             }
           ]
         : []
+    });
+  }
+
+  function openDiscoveryAlertModal(alert) {
+    if (!alert) return;
+    const src = alert.source || {};
+    const docId = src.doc_id || '';
+    const docTitle = src.title || docId || 'Source Document';
+
+    openModal({
+      eyebrow: `FORGOTTEN KNOWLEDGE • POST /DISCOVER`,
+      title: alert.title || 'Discovered Knowledge',
+      blocks: [
+        { heading: 'Why This Is Relevant', text: alert.why_relevant || 'No relevance explanation provided.' },
+        { heading: 'Solution', text: alert.solution || 'No solution summary provided.' },
+        {
+          heading: `Source Citation — ${docTitle} (ID: ${docId || '—'})`,
+          text: src.snippet || 'No supporting snippet provided.'
+        }
+      ],
+      footerButtons: [
+        ...(docId
+          ? [
+              {
+                label: 'Open Source Document',
+                className: 'btn-secondary-sm',
+                onClick: () => openDocumentModal(docId, { title: docTitle, snippet: src.snippet })
+              }
+            ]
+          : []),
+        {
+          label: 'Ask AI About This Solution →',
+          className: 'btn-primary-sm',
+          onClick: () => {
+            closeModal();
+            switchView('assistant');
+            runAssistantQuery(`Explain "${alert.title}" based on ${docTitle} (${docId})`);
+          }
+        }
+      ]
+    });
+  }
+
+  function openConflictModal(conflict) {
+    if (!conflict) return;
+    openModal({
+      eyebrow: 'POLICY / DECISION CONFLICT • GET /CONFLICTS',
+      title: conflict.topic || 'Detected Conflict',
+      blocks: [
+        { heading: 'Old Decision', text: conflict.old || 'Not specified.' },
+        { heading: 'New Decision', text: conflict.new || 'Not specified.' },
+        { heading: 'Explanation', text: conflict.explanation || 'No explanation provided.' }
+      ],
+      footerButtons: [
+        {
+          label: 'Ask AI About This Conflict →',
+          className: 'btn-primary-sm',
+          onClick: () => {
+            closeModal();
+            switchView('assistant');
+            runAssistantQuery(`Explain the conflict on "${conflict.topic}" between "${conflict.old}" and "${conflict.new}"`);
+          }
+        }
+      ]
     });
   }
 
@@ -258,85 +338,137 @@
   // RENDERERS
   // ------------------------------------------------------------
   function renderTopAndHeroStatus(snapshot) {
+    const docsState = snapshot.documentsState || {};
     const connected = global.EchoStore.backend.isConnected();
     const demoOn = snapshot.settings.showDemoCorpus;
 
     let modeLabel = 'DEMO + LOCAL MODE';
     let sidebarText = 'Demo Corpus + Local Browser Memory';
+    let heroState = 'Local / Demo';
+
     if (!demoOn) {
       modeLabel = 'LOCAL ONLY MODE';
       sidebarText = 'Local Browser Memory Only (Demo Hidden)';
     }
-    if (connected) {
+    if (docsState.loading) {
+      modeLabel = 'CONNECTING TO BACKEND...';
+      sidebarText = 'Syncing with FastAPI Backend';
+      heroState = 'Connecting...';
+    } else if (docsState.error) {
+      modeLabel = 'BACKEND UNAVAILABLE';
+      sidebarText = 'Backend API Unreachable';
+      heroState = 'Unavailable';
+    } else if (connected) {
       modeLabel = 'LIVE BACKEND CONNECTED';
-      sidebarText = 'Connected API + Local Workspace';
+      sidebarText = 'FastAPI Backend + Local Workspace';
+      heroState = 'Connected';
     }
 
     document.getElementById('workspaceStatusText').textContent = modeLabel;
     document.getElementById('sidebarModeText').textContent = sidebarText;
-    document.getElementById('heroApiState').textContent = connected ? 'Connected' : 'Local / Demo';
+    document.getElementById('heroApiState').textContent = heroState;
 
-    const unackCount = snapshot.insights.filter((i) => !i.acknowledged).length;
+    const conflictsState = snapshot.conflictsState || {};
+    const heroConflictsEl = document.getElementById('heroConflictsCount');
+    if (heroConflictsEl) {
+      heroConflictsEl.textContent = conflictsState.loading
+        ? '…'
+        : conflictsState.error
+        ? 'Unavailable'
+        : `${(conflictsState.items || []).length} Flagged`;
+    }
+
+    const activeCount =
+      (snapshot.discoverState?.alerts?.length || 0) + (conflictsState.items?.length || 0);
     const badge = document.getElementById('navInsightBadge');
-    badge.textContent = unackCount;
-    badge.hidden = unackCount === 0;
+    badge.textContent = activeCount;
+    badge.hidden = activeCount === 0;
   }
 
   function renderDashboard(snapshot) {
     const m = snapshot.metrics;
-    document.getElementById('metricTotalDocs').textContent = m.totalDocuments;
-    document.getElementById('metricDocsSub').textContent = `${m.demoIndexed} demo indexed • ${m.localDocumentCount} local uploaded`;
+    const docsState = snapshot.documentsState || {};
+    const timelineState = snapshot.timelineState || {};
+    const discoverState = snapshot.discoverState || {};
+    const conflictsState = snapshot.conflictsState || {};
+
+    document.getElementById('metricTotalDocs').textContent = docsState.loading && !docsState.loaded ? '…' : m.totalDocuments;
+    document.getElementById('metricDocsSub').textContent = docsState.loading
+      ? 'Loading documents from backend...'
+      : docsState.error
+      ? 'Backend error — unable to load documents'
+      : `${m.remoteDocumentCount} backend indexed • ${m.localDocumentCount} local`;
 
     document.getElementById('metricTotalRecords').textContent = m.totalRecords;
-    document.getElementById('metricRecordsSub').textContent = `${m.localRecordCount} added by you • ${m.totalRecords - m.localRecordCount} demo`;
+    document.getElementById('metricRecordsSub').textContent = `${m.localRecordCount} added by you • ${m.totalRecords - m.localRecordCount} archive`;
 
-    document.getElementById('metricTotalDecisions').textContent = m.totalDecisions;
-    document.getElementById('metricDecisionsSub').textContent = 'Architecture & policy choices tracked';
+    document.getElementById('metricTotalDecisions').textContent = timelineState.loading && !timelineState.loaded ? '…' : m.totalDecisions;
+    document.getElementById('metricDecisionsSub').textContent = timelineState.loading
+      ? 'Loading timeline from backend...'
+      : timelineState.error
+      ? 'Backend error — timeline unavailable'
+      : `${m.remoteDecisionCount} from GET /timeline`;
 
-    document.getElementById('metricTotalInsights').textContent = m.totalInsights;
-    document.getElementById('metricInsightsSub').textContent = snapshot.settings.showDemoCorpus
-      ? 'Cross-project links & policy conflict'
-      : 'Enable Demo Corpus in Settings to preview';
+    document.getElementById('metricTotalInsights').textContent =
+      conflictsState.loading && !conflictsState.loaded ? '…' : m.totalInsights;
+    document.getElementById('metricInsightsSub').textContent = conflictsState.error
+      ? 'Backend error — conflicts unavailable'
+      : `${m.remoteDiscoverCount} discoveries • ${m.remoteConflictCount} conflicts`;
 
-    // Recent Activities (top 5)
+    // Recent Activities / Decision Timeline Preview (top 5, no mock fallback)
     const actList = document.getElementById('dashboardActivitiesList');
-    const recent = snapshot.activities.slice(0, 5);
-    if (recent.length === 0) {
-      actList.innerHTML = '<p class="muted-text">No activities recorded yet. Upload a document or add a meeting note to begin.</p>';
+    const timelineItems = Array.isArray(timelineState.items) ? timelineState.items : [];
+    if (timelineState.loading && timelineItems.length === 0) {
+      actList.innerHTML = `<div class="api-state-box is-loading"><span>Loading recent decisions from FastAPI backend...</span></div>`;
+    } else if (timelineState.error && timelineItems.length === 0) {
+      actList.innerHTML = `
+        <div class="api-state-box is-error">
+          <span>${escapeHtml(timelineState.error)}</span>
+          <button type="button" class="btn-secondary-sm" data-retry-timeline="true">Retry</button>
+        </div>
+      `;
+    } else if (timelineItems.length === 0) {
+      actList.innerHTML = '<p class="muted-text">No backend decision timeline records yet. Upload a document to populate organizational memory.</p>';
     } else {
-      actList.innerHTML = recent
-        .map(
-          (act) => `
+      actList.innerHTML = timelineItems
+        .slice(0, 5)
+        .map((item) => {
+          const isSuperseded = String(item.status || 'active').toLowerCase() === 'superseded';
+          return `
           <div class="activity-item">
-            <span class="activity-dot ${act.type === 'insight' ? 'is-insight' : act.type === 'decision' ? 'is-decision' : ''}"></span>
+            <span class="activity-dot ${isSuperseded ? 'is-insight' : 'is-decision'}"></span>
             <div class="activity-body">
-              <div class="activity-title">${escapeHtml(act.title)}</div>
-              <div class="activity-detail">${escapeHtml(act.detail)}</div>
+              <div class="activity-title">${escapeHtml(item.decision)}</div>
+              <div class="activity-detail">${escapeHtml(item.reason || item.source)}</div>
               <div class="activity-meta">
-                <span>${escapeHtml(act.timestamp)}</span>
-                <span class="${act.isDemo ? 'demo-chip' : 'local-chip'}">${act.isDemo ? 'Demo Corpus' : 'Your Session'}</span>
+                <span>${escapeHtml(item.date)}</span>
+                <span class="${isSuperseded ? 'status-chip is-pending' : 'status-chip is-indexed'}">${escapeHtml(item.status || 'active')}</span>
               </div>
             </div>
           </div>
-        `
-        )
+        `;
+        })
         .join('');
     }
 
     // Honest Knowledge Processing Status
     const totalDocs = Math.max(1, m.totalDocuments);
-    const demoPct = Math.round((m.demoIndexed / totalDocs) * 100);
+    const backendPct = Math.round((m.remoteDocumentCount / totalDocs) * 100);
     const localParsedPct = Math.round((m.localExtracted / totalDocs) * 100);
     const localQueuedPct = Math.round((m.localQueued / totalDocs) * 100);
 
     document.getElementById('processingStatusPanel').innerHTML = `
       <div class="status-meter-card">
         <div class="status-meter-head">
-          <span>Pre-Indexed Demo Corpus</span>
-          <span>${m.demoIndexed} docs</span>
+          <span>FastAPI Backend Documents (GET /documents)</span>
+          <span>${docsState.error ? 'Error' : `${m.remoteDocumentCount} docs`}</span>
         </div>
-        <div class="progress-track"><div class="progress-fill" style="width: ${demoPct}%"></div></div>
-        <div class="status-meter-note">Sample organizational corpus ready for instant Assistant &amp; Graph exploration.</div>
+        <div class="progress-track"><div class="progress-fill" style="width: ${backendPct}%"></div></div>
+        <div class="status-meter-note">${
+          docsState.error
+            ? escapeHtml(docsState.error)
+            : 'Documents synchronized directly from the FastAPI backend repository.'
+        }</div>
       </div>
 
       <div class="status-meter-card">
@@ -358,37 +490,89 @@
       </div>
     `;
 
-    // Featured Forgotten Knowledge Spotlight
+    // Featured Forgotten Knowledge & Conflicts Spotlight (no mock fallback)
     const spotlightEl = document.getElementById('dashboardSpotlightInsight');
-    const featured = snapshot.insights.slice(0, 2);
-    if (featured.length === 0) {
-      spotlightEl.innerHTML = '<p class="muted-text">Demo insights are hidden. Re-enable Demo Corpus in Settings to preview cross-project discoveries.</p>';
+    const alerts = Array.isArray(discoverState.alerts) ? discoverState.alerts : [];
+    const conflicts = Array.isArray(conflictsState.items) ? conflictsState.items : [];
+
+    if (conflictsState.loading && alerts.length === 0 && conflicts.length === 0) {
+      spotlightEl.innerHTML = `<div class="api-state-box is-loading" style="grid-column: 1 / -1;"><span>Checking FastAPI backend for conflicts and discoveries...</span></div>`;
+    } else if (conflictsState.error && alerts.length === 0 && conflicts.length === 0) {
+      spotlightEl.innerHTML = `
+        <div class="api-state-box is-error" style="grid-column: 1 / -1;">
+          <span>${escapeHtml(conflictsState.error)}</span>
+          <button type="button" class="btn-secondary-sm" data-retry-conflicts="true">Retry</button>
+        </div>
+      `;
+    } else if (alerts.length === 0 && conflicts.length === 0) {
+      spotlightEl.innerHTML = `
+        <div class="api-state-box" style="grid-column: 1 / -1;">
+          <span>No discovery alerts or policy conflicts surfaced yet. Open Forgotten Knowledge to run <code>POST /discover</code>.</span>
+          <button type="button" class="btn-secondary-sm" data-jump-view="insights">Open Discovery →</button>
+        </div>
+      `;
     } else {
-      spotlightEl.innerHTML = featured
-        .map(
-          (ins) => `
-          <article class="insight-card glass-panel ${ins.severity === 'warning' ? 'sev-warning' : 'sev-high'}">
-            <div class="insight-top">
-              <span class="insight-cat">${escapeHtml(ins.categoryLabel)}</span>
-              <span class="demo-chip">Demo Discovery</span>
-            </div>
-            <h3>${escapeHtml(ins.title)}</h3>
-            <p class="insight-headline">${escapeHtml(ins.headline)}</p>
-            <div class="insight-evidence-box">
-              <strong>Source:</strong> ${escapeHtml(ins.sourceDocName)} (${escapeHtml(ins.relatedProject)})
-            </div>
-            <div class="insight-actions">
-              <button type="button" class="btn-secondary-sm" data-open-insight="${ins.id}">View Solution &amp; Source →</button>
-            </div>
-          </article>
-        `
-        )
-        .join('');
+      const alertCards = alerts.slice(0, 1).map((a) => `
+        <article class="insight-card glass-panel sev-high">
+          <div class="insight-top">
+            <span class="insight-cat">Discovered Solution</span>
+            <span class="local-chip">POST /discover</span>
+          </div>
+          <h3>${escapeHtml(a.title)}</h3>
+          <p class="insight-headline">${escapeHtml(a.why_relevant)}</p>
+          <div class="insight-evidence-box">
+            <strong>Source:</strong> ${escapeHtml(a.source?.title || a.source?.doc_id || '—')}
+          </div>
+          <div class="insight-actions">
+            <button type="button" class="btn-secondary-sm" data-open-discover-alert="${escapeHtml(a.id)}">View Solution &amp; Source →</button>
+          </div>
+        </article>
+      `);
+      const conflictCards = conflicts.slice(0, alerts.length > 0 ? 1 : 2).map((c) => `
+        <article class="insight-card glass-panel sev-warning">
+          <div class="insight-top">
+            <span class="insight-cat">Policy Conflict</span>
+            <span class="status-chip is-pending">GET /conflicts</span>
+          </div>
+          <h3>${escapeHtml(c.topic)}</h3>
+          <p class="insight-headline">${escapeHtml(c.explanation)}</p>
+          <div class="insight-evidence-box">
+            <strong>Old:</strong> ${escapeHtml(c.old)} &nbsp;|&nbsp; <strong>New:</strong> ${escapeHtml(c.new)}
+          </div>
+          <div class="insight-actions">
+            <button type="button" class="btn-secondary-sm" data-open-conflict="${escapeHtml(c.id)}">Inspect Conflict →</button>
+          </div>
+        </article>
+      `);
+      spotlightEl.innerHTML = [...alertCards, ...conflictCards].join('');
     }
   }
 
   function renderDocumentsTable(snapshot) {
     const wrap = document.getElementById('documentsTableWrap');
+    const docsState = snapshot.documentsState || {};
+
+    if (docsState.loading) {
+      wrap.innerHTML = `
+        <div class="api-state-box is-loading">
+          <span>Loading documents from FastAPI backend (<code>GET /documents</code>)...</span>
+        </div>
+      `;
+      return;
+    }
+
+    if (docsState.error) {
+      wrap.innerHTML = `
+        <div class="api-state-box is-error">
+          <div>
+            <strong>Failed to load documents:</strong> ${escapeHtml(docsState.error)}
+          </div>
+          <button type="button" class="btn-secondary-sm" data-retry-docs="true">Retry</button>
+        </div>
+      `;
+      return;
+    }
+
     const filtered = snapshot.documents.filter((doc) => {
       const catOk = docCategoryFilter === 'all' || doc.category === docCategoryFilter;
       if (!catOk) return false;
@@ -397,10 +581,22 @@
       return (
         doc.name.toLowerCase().includes(q) ||
         doc.project.toLowerCase().includes(q) ||
+        (doc.author || '').toLowerCase().includes(q) ||
+        (doc.doc_id || '').toLowerCase().includes(q) ||
         doc.category.toLowerCase().includes(q) ||
         doc.summary.toLowerCase().includes(q)
       );
     });
+
+    if (snapshot.documents.length === 0) {
+      wrap.innerHTML = `
+        <div class="api-state-box">
+          <span>No documents found in the backend repository yet. Upload a document above to get started.</span>
+          <button type="button" class="btn-ghost-sm" data-retry-docs="true">↻ Refresh</button>
+        </div>
+      `;
+      return;
+    }
 
     if (filtered.length === 0) {
       wrap.innerHTML = '<p class="muted-text">No documents match the current filter.</p>';
@@ -412,7 +608,7 @@
         <thead>
           <tr>
             <th>Document</th>
-            <th>Category &amp; Project</th>
+            <th>Project &amp; Author</th>
             <th>Processing Status</th>
             <th>Source Type</th>
             <th>Actions</th>
@@ -427,24 +623,26 @@
                   : doc.statusType === 'local_parsed'
                   ? 'is-local-parsed'
                   : 'is-pending';
+              const sourceChipClass = doc.isDemo ? 'demo-chip' : 'local-chip';
+              const sourceChipText = doc.isRemote ? 'Backend API' : doc.isDemo ? 'Demo Corpus' : 'Local Upload';
               return `
                 <tr>
                   <td>
                     <div class="doc-name-cell">${escapeHtml(doc.name)}</div>
-                    <div class="doc-meta-sub">${escapeHtml(doc.format)} • ${escapeHtml(doc.size)} • ${escapeHtml(doc.date)}</div>
+                    <div class="doc-meta-sub">${escapeHtml(doc.format)}${doc.doc_id ? ` • ID: ${escapeHtml(doc.doc_id)}` : ''} • ${escapeHtml(doc.date)}</div>
                   </td>
                   <td>
-                    <div>${escapeHtml(doc.category)}</div>
-                    <div class="doc-meta-sub">${escapeHtml(doc.project)} (${escapeHtml(doc.team)})</div>
+                    <div>${escapeHtml(doc.project)}</div>
+                    <div class="doc-meta-sub">Author: ${escapeHtml(doc.author || doc.team)}</div>
                   </td>
                   <td><span class="status-chip ${statusClass}">${escapeHtml(doc.status)}</span></td>
-                  <td><span class="${doc.isDemo ? 'demo-chip' : 'local-chip'}">${doc.isDemo ? 'Demo Corpus' : 'Local Upload'}</span></td>
+                  <td><span class="${sourceChipClass}">${sourceChipText}</span></td>
                   <td>
                     <div class="inline-filters">
-                      <button type="button" class="btn-ghost-sm" data-open-doc="${doc.id}">Inspect</button>
+                      <button type="button" class="btn-ghost-sm" data-open-doc="${escapeHtml(doc.id)}">Inspect</button>
                       ${
-                        !doc.isDemo
-                          ? `<button type="button" class="btn-danger-sm" data-delete-doc="${doc.id}">Delete</button>`
+                        !doc.isDemo && !doc.isRemote
+                          ? `<button type="button" class="btn-danger-sm" data-delete-doc="${escapeHtml(doc.id)}">Delete</button>`
                           : ''
                       }
                     </div>
@@ -516,39 +714,169 @@
 
   function renderInsightsGrid(snapshot) {
     const grid = document.getElementById('insightsGrid');
-    let list = snapshot.insights;
-    if (!snapshot.settings.autoDetectContradictions) {
-      list = list.filter((i) => i.category !== 'contradiction');
+    const discoverState = snapshot.discoverState || {};
+    const submitBtn = document.getElementById('discoverSubmitBtn');
+    const issueInput = document.getElementById('discoverIssueText');
+
+    if (submitBtn) {
+      submitBtn.disabled = Boolean(discoverState.loading);
+      submitBtn.textContent = discoverState.loading ? 'Discovering...' : 'Discover Related Knowledge →';
     }
+    if (issueInput) {
+      issueInput.disabled = Boolean(discoverState.loading);
+    }
+
+    if (discoverState.loading) {
+      grid.innerHTML = `
+        <div class="glass-panel panel-box" style="grid-column: 1 / -1;">
+          <div class="api-state-box is-loading">
+            <span>Searching organizational memory for similar historical issues (<code>POST /discover</code>)...</span>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (discoverState.error) {
+      grid.innerHTML = `
+        <div class="glass-panel panel-box" style="grid-column: 1 / -1;">
+          <div class="api-state-box is-error">
+            <div><strong>Discovery failed:</strong> ${escapeHtml(discoverState.error)}</div>
+            ${
+              discoverState.lastQuery?.issue_text
+                ? `<button type="button" class="btn-secondary-sm" data-retry-discover="true">Retry</button>`
+                : ''
+            }
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (!discoverState.loaded) {
+      grid.innerHTML = `
+        <div class="glass-panel panel-box" style="grid-column: 1 / -1;">
+          <div class="api-state-box">
+            <span>Enter an issue description and optional project above to discover relevant past solutions from the FastAPI backend (<code>POST /discover</code>).</span>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    let list = Array.isArray(discoverState.alerts) ? discoverState.alerts : [];
     if (insightCategoryFilter !== 'all') {
-      list = list.filter((i) => i.category === insightCategoryFilter);
+      list = list.filter((a) => (a.category || 'similar_problem') === insightCategoryFilter);
     }
 
     if (list.length === 0) {
-      grid.innerHTML = '<div class="glass-panel panel-box"><p class="muted-text">No forgotten knowledge discoveries match this filter (or Demo Corpus is disabled in Settings).</p></div>';
+      const q = discoverState.lastQuery;
+      grid.innerHTML = `
+        <div class="glass-panel panel-box" style="grid-column: 1 / -1;">
+          <div class="api-state-box">
+            <span>No forgotten knowledge alerts matched${q?.issue_text ? ` "${escapeHtml(q.issue_text)}"` : ''}${q?.project ? ` in ${escapeHtml(q.project)}` : ''}.</span>
+          </div>
+        </div>
+      `;
       return;
     }
 
     grid.innerHTML = list
-      .map(
-        (ins) => `
-        <article class="insight-card glass-panel ${ins.severity === 'warning' ? 'sev-warning' : ins.severity === 'high' ? 'sev-high' : ''}">
+      .map((alert) => {
+        const src = alert.source || {};
+        const docId = src.doc_id || '';
+        const docTitle = src.title || docId || 'Untitled Source';
+        const snippet = src.snippet || '';
+        return `
+        <article class="insight-card glass-panel sev-high">
           <div class="insight-top">
-            <span class="insight-cat">${escapeHtml(ins.categoryLabel)}</span>
-            <span class="demo-chip">${ins.acknowledged ? '✓ Reviewed' : 'Demo Discovery'}</span>
+            <span class="insight-cat">Discovered Solution</span>
+            <span class="local-chip">ID: ${escapeHtml(docId || '—')}</span>
           </div>
-          <h3>${escapeHtml(ins.title)}</h3>
-          <p class="insight-headline">${escapeHtml(ins.headline)}</p>
-          <p class="insight-desc">${escapeHtml(ins.description)}</p>
+          <h3>${escapeHtml(alert.title)}</h3>
+          <p class="insight-headline">${escapeHtml(alert.why_relevant || 'Relevant historical knowledge matched.')}</p>
+          <p class="insight-desc"><strong>Solution:</strong> ${escapeHtml(alert.solution || 'No solution details provided.')}</p>
           <div class="insight-evidence-box">
-            <div><strong>Active Context:</strong> ${escapeHtml(ins.currentProject)}</div>
-            <div><strong>Historical Link:</strong> ${escapeHtml(ins.relatedProject)} • ${escapeHtml(ins.sourceDocName)}</div>
+            <div><strong>Source Document:</strong> ${escapeHtml(docTitle)} (<code>${escapeHtml(docId || '—')}</code>)</div>
+            <div><strong>Snippet:</strong> ${escapeHtml(snippet || 'No snippet provided.')}</div>
           </div>
           <div class="insight-actions">
-            <button type="button" class="btn-primary-sm" data-open-insight="${ins.id}">View Solution &amp; Source</button>
-            <button type="button" class="btn-ghost-sm" data-ack-insight="${ins.id}">
-              ${ins.acknowledged ? 'Undo Review' : 'Mark Reviewed'}
-            </button>
+            <button type="button" class="btn-primary-sm" data-open-discover-alert="${escapeHtml(alert.id)}">View Solution &amp; Source</button>
+            ${
+              docId
+                ? `<button type="button" class="btn-ghost-sm" data-open-doc="${escapeHtml(docId)}" data-doc-title="${escapeHtml(docTitle)}" data-doc-snippet="${escapeHtml(snippet)}">Open Document</button>`
+                : ''
+            }
+          </div>
+        </article>
+      `;
+      })
+      .join('');
+  }
+
+  function renderConflictsGrid(snapshot) {
+    const grid = document.getElementById('conflictsGrid');
+    if (!grid) return;
+    const conflictsState = snapshot.conflictsState || {};
+    const refreshBtn = document.getElementById('refreshConflictsBtn');
+
+    if (refreshBtn) {
+      refreshBtn.disabled = Boolean(conflictsState.loading);
+      refreshBtn.textContent = conflictsState.loading ? 'Loading...' : '↻ Refresh Conflicts';
+    }
+
+    if (conflictsState.loading) {
+      grid.innerHTML = `
+        <div style="grid-column: 1 / -1;">
+          <div class="api-state-box is-loading">
+            <span>Loading policy &amp; decision conflicts from FastAPI backend (<code>GET /conflicts</code>)...</span>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (conflictsState.error) {
+      grid.innerHTML = `
+        <div style="grid-column: 1 / -1;">
+          <div class="api-state-box is-error">
+            <div><strong>Failed to load conflicts:</strong> ${escapeHtml(conflictsState.error)}</div>
+            <button type="button" class="btn-secondary-sm" data-retry-conflicts="true">Retry</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const items = Array.isArray(conflictsState.items) ? conflictsState.items : [];
+    if (items.length === 0) {
+      grid.innerHTML = `
+        <div style="grid-column: 1 / -1;">
+          <div class="api-state-box">
+            <span>No policy or decision conflicts detected by the backend.</span>
+            <button type="button" class="btn-ghost-sm" data-retry-conflicts="true">↻ Refresh</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    grid.innerHTML = items
+      .map(
+        (conflict) => `
+        <article class="insight-card glass-panel sev-warning">
+          <div class="insight-top">
+            <span class="insight-cat">Policy / Decision Conflict</span>
+            <span class="status-chip is-pending">Conflict</span>
+          </div>
+          <h3>${escapeHtml(conflict.topic)}</h3>
+          <div class="insight-evidence-box">
+            <div><strong>Old Decision:</strong> ${escapeHtml(conflict.old || 'Not specified.')}</div>
+            <div><strong>New Decision:</strong> ${escapeHtml(conflict.new || 'Not specified.')}</div>
+          </div>
+          <p class="insight-desc">${escapeHtml(conflict.explanation || 'No explanation provided.')}</p>
+          <div class="insight-actions">
+            <button type="button" class="btn-primary-sm" data-open-conflict="${escapeHtml(conflict.id)}">Inspect Conflict</button>
           </div>
         </article>
       `
@@ -558,50 +886,127 @@
 
   function renderActivityTimeline(snapshot) {
     const container = document.getElementById('fullActivityTimeline');
-    const items = snapshot.activities.filter((act) => {
-      if (activityFilter === 'local') return !act.isDemo;
-      if (activityFilter === 'demo') return act.isDemo;
+    const timelineState = snapshot.timelineState || {};
+    const applyBtn = document.getElementById('timelineApplyBtn');
+    const refreshBtn = document.getElementById('refreshTimelineBtn');
+    const datalist = document.getElementById('timelineProjectOptions');
+
+    if (datalist) {
+      const projects = Array.from(
+        new Set((snapshot.documents || []).map((d) => String(d.project || '').trim()).filter(Boolean))
+      ).sort();
+      datalist.innerHTML = projects.map((p) => `<option value="${escapeHtml(p)}"></option>`).join('');
+    }
+
+    if (applyBtn) {
+      applyBtn.disabled = Boolean(timelineState.loading);
+      applyBtn.textContent = timelineState.loading ? 'Loading...' : 'Filter Project';
+    }
+    if (refreshBtn) {
+      refreshBtn.disabled = Boolean(timelineState.loading);
+    }
+
+    if (timelineState.loading) {
+      container.innerHTML = `
+        <div class="api-state-box is-loading">
+          <span>Loading decision timeline from FastAPI backend (<code>GET /timeline?project=${escapeHtml(timelineState.project || '')}</code>)...</span>
+        </div>
+      `;
+      return;
+    }
+
+    if (timelineState.error) {
+      container.innerHTML = `
+        <div class="api-state-box is-error">
+          <div><strong>Failed to load timeline:</strong> ${escapeHtml(timelineState.error)}</div>
+          <button type="button" class="btn-secondary-sm" data-retry-timeline="true">Retry</button>
+        </div>
+      `;
+      return;
+    }
+
+    const allItems = Array.isArray(timelineState.items) ? timelineState.items : [];
+    const items = allItems.filter((item) => {
+      const status = String(item.status || 'active').toLowerCase();
+      if (activityFilter === 'active') return status === 'active';
+      if (activityFilter === 'superseded') return status === 'superseded';
       return true;
     });
 
+    if (allItems.length === 0) {
+      const projLabel = timelineState.project ? ` for "${escapeHtml(timelineState.project)}"` : '';
+      container.innerHTML = `
+        <div class="api-state-box">
+          <span>No decision timeline records found${projLabel}.</span>
+          <button type="button" class="btn-ghost-sm" data-retry-timeline="true">↻ Refresh</button>
+        </div>
+      `;
+      return;
+    }
+
     if (items.length === 0) {
-      container.innerHTML = '<p class="muted-text">No activities recorded for this filter yet.</p>';
+      container.innerHTML = `
+        <div class="api-state-box">
+          <span>No timeline decisions match status "${escapeHtml(activityFilter)}".</span>
+        </div>
+      `;
       return;
     }
 
     container.innerHTML = items
-      .map(
-        (act) => `
+      .map((item) => {
+        const statusNorm = String(item.status || 'active').toLowerCase();
+        const isSuperseded = statusNorm === 'superseded';
+        const dotClass = isSuperseded ? 'is-insight' : 'is-decision';
+        const statusChipClass = isSuperseded ? 'status-chip is-pending' : 'status-chip is-indexed';
+        return `
         <div class="activity-item">
-          <span class="activity-dot ${act.type === 'insight' ? 'is-insight' : act.type === 'decision' ? 'is-decision' : ''}"></span>
+          <span class="activity-dot ${dotClass}"></span>
           <div class="activity-body">
-            <div class="activity-title">${escapeHtml(act.title)}</div>
-            <div class="activity-detail">${escapeHtml(act.detail)}</div>
+            <div class="activity-title">${escapeHtml(item.decision)}</div>
+            <div class="activity-detail">${escapeHtml(item.reason || 'No rationale recorded.')}</div>
             <div class="activity-meta">
-              <span>${escapeHtml(act.timestamp)}</span>
+              <span>◷ ${escapeHtml(item.date)}</span>
               <span>•</span>
-              <span class="${act.isDemo ? 'demo-chip' : 'local-chip'}">${act.isDemo ? 'Demo Corpus' : 'Your Session'}</span>
+              <span>Source: ${escapeHtml(item.source)}</span>
+              <span>•</span>
+              <span class="${statusChipClass}">${escapeHtml(item.status || 'active')}</span>
             </div>
           </div>
         </div>
-      `
-      )
+      `;
+      })
       .join('');
   }
 
   function renderChatStream(snapshot) {
     const stream = document.getElementById('chatMessages');
-    const history = snapshot.chatHistory;
+    const history = snapshot.chatHistory || [];
+    const askState = snapshot.askState || {};
+
+    const chatInput = document.getElementById('chatInput');
+    const chatSubmitBtn = document.querySelector('#chatForm button[type="submit"]');
+    if (chatInput) chatInput.disabled = Boolean(askState.loading);
+    if (chatSubmitBtn) {
+      chatSubmitBtn.disabled = Boolean(askState.loading);
+      chatSubmitBtn.innerHTML = askState.loading
+        ? '<span>Asking...</span>'
+        : '<span>Ask Echo</span><span>→</span>';
+    }
 
     const welcomeHtml = `
       <div class="chat-msg assistant">
         <div class="chat-bubble">
           <div class="assistant-head">
             <span class="assistant-title">✦ Project Echo — Organizational Intelligence Assistant</span>
-            <span class="demo-chip">Strict Source Attribution Active</span>
+            <span class="demo-chip">Connected to FastAPI (POST /ask)</span>
           </div>
           <div class="assistant-body">
-            <p>Ask me about previous organizational decisions, technical solutions, policy updates, or any text notes you have added. Every answer cites its exact source document, project, and supporting context—and I will clearly state when no verified record exists.</p>
+            <p>${
+              history.length === 0 && !askState.loading
+                ? 'Conversation is empty. Ask a question below or pick a suggested prompt to search organizational memory with source citations.'
+                : 'Ask me about previous organizational decisions, technical solutions, policy updates, or uploaded documents. Every answer cites its exact source documents and snippets.'
+            }</p>
           </div>
         </div>
       </div>
@@ -617,37 +1022,67 @@
           `;
         }
 
-        const res = msg.response;
+        if (msg.isError) {
+          return `
+            <div class="chat-msg assistant">
+              <div class="chat-bubble">
+                <div class="assistant-head">
+                  <span class="assistant-title">Unable to Reach Echo Assistant</span>
+                  <span class="status-chip is-pending">Error</span>
+                </div>
+                <div class="feedback-banner is-error" style="margin-top:0;">
+                  ${escapeHtml(msg.errorMessage || 'Backend request failed.')}
+                </div>
+                ${
+                  msg.question
+                    ? `<div class="followup-bar"><button type="button" class="followup-btn" data-retry-ask="${escapeHtml(msg.question)}">↻ Retry Question</button></div>`
+                    : ''
+                }
+              </div>
+            </div>
+          `;
+        }
+
+        const res = msg.response || {};
+        const sources = Array.isArray(res.sources) ? res.sources : [];
         const sourcesHtml =
-          res.sources && res.sources.length > 0
+          sources.length > 0
             ? `
             <div class="sources-box">
-              <div class="sources-heading">Attributed Sources (${res.sources.length})</div>
+              <div class="sources-heading">Attributed Sources (${sources.length})</div>
               <div class="sources-grid">
-                ${res.sources
-                  .map(
-                    (s) => `
+                ${sources
+                  .map((s) => {
+                    const docId = s.doc_id || s.docId || s.id || '';
+                    const docTitle = s.title || s.docName || docId || 'Untitled Source';
+                    const snippet = s.snippet || s.relevantInfo || '';
+                    return `
                     <div class="source-card">
                       <div class="source-card-top">
-                        <span class="source-doc-name">${escapeHtml(s.docName)}</span>
-                        <span class="${s.isDemo ? 'demo-chip' : 'local-chip'}">${s.isDemo ? 'Demo' : 'Local'}</span>
+                        <span class="source-doc-name">${escapeHtml(docTitle)}</span>
+                        <span class="local-chip">ID: ${escapeHtml(docId || '—')}</span>
                       </div>
-                      <div class="source-project">Project: ${escapeHtml(s.project)}</div>
-                      <div class="source-excerpt">${escapeHtml(s.relevantInfo)}</div>
-                      <div class="source-context">${escapeHtml(s.context)}</div>
+                      ${s.project ? `<div class="source-project">Project: ${escapeHtml(s.project)}</div>` : ''}
+                      <div class="source-excerpt">${escapeHtml(snippet || 'No snippet provided.')}</div>
+                      ${s.context ? `<div class="source-context">${escapeHtml(s.context)}</div>` : ''}
                       ${
-                        s.kind === 'document' || s.docId
-                          ? `<button type="button" class="btn-link" style="text-align:left; font-size:11.5px;" data-open-doc="${escapeHtml(s.docId || s.id)}">Open Document Details →</button>`
-                          : `<button type="button" class="btn-link" style="text-align:left; font-size:11.5px;" data-open-memory="${escapeHtml(s.id)}">Open Memory Record →</button>`
+                        docId
+                          ? `<button type="button" class="btn-link" style="text-align:left; font-size:11.5px;" data-open-doc="${escapeHtml(docId)}" data-doc-title="${escapeHtml(docTitle)}" data-doc-snippet="${escapeHtml(snippet)}">Open Document Details →</button>`
+                          : ''
                       }
                     </div>
-                  `
-                  )
+                  `;
+                  })
                   .join('')}
               </div>
             </div>
           `
-            : '';
+            : `
+            <div class="sources-box">
+              <div class="sources-heading">Attributed Sources (0)</div>
+              <p class="muted-text" style="font-size:12px; margin:0;">No source citations were returned for this response.</p>
+            </div>
+          `;
 
         const followUpsHtml =
           res.followUps && res.followUps.length > 0
@@ -664,11 +1099,11 @@
           <div class="chat-msg assistant">
             <div class="chat-bubble">
               <div class="assistant-head">
-                <span class="assistant-title">${escapeHtml(res.answerTitle)}</span>
-                <span class="${res.grounded ? 'local-chip' : 'status-chip is-pending'}">${escapeHtml(res.modeLabel)}</span>
+                <span class="assistant-title">${escapeHtml(res.answerTitle || 'Echo Assistant Response')}</span>
+                <span class="${res.grounded ? 'local-chip' : 'status-chip is-pending'}">${escapeHtml(res.modeLabel || 'Backend Response')}</span>
               </div>
               <div class="assistant-body">
-                ${res.answerParagraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('')}
+                ${(res.answerParagraphs || []).map((p) => `<p>${escapeHtml(p)}</p>`).join('')}
               </div>
               ${sourcesHtml}
               ${followUpsHtml}
@@ -678,7 +1113,23 @@
       })
       .join('');
 
-    stream.innerHTML = welcomeHtml + msgsHtml;
+    const loadingHtml = askState.loading
+      ? `
+        <div class="chat-msg assistant">
+          <div class="chat-bubble">
+            <div class="assistant-head">
+              <span class="assistant-title">✦ Searching Organizational Memory...</span>
+              <span class="status-chip is-local-parsed">POST /ask</span>
+            </div>
+            <div class="assistant-body">
+              <p class="muted-text">Querying FastAPI backend and retrieving cited sources...</p>
+            </div>
+          </div>
+        </div>
+      `
+      : '';
+
+    stream.innerHTML = welcomeHtml + msgsHtml + loadingHtml;
     scrollChatToBottom();
   }
 
@@ -689,10 +1140,15 @@
 
   function renderSettings(snapshot) {
     const s = snapshot.settings;
+    const envUrl = global.EchoAPI?.getConfiguredEnvBaseUrl?.() || '';
+    const endpointInput = document.getElementById('settingApiEndpoint');
     document.getElementById('settingShowDemo').checked = Boolean(s.showDemoCorpus);
     document.getElementById('settingStrictCitations').checked = Boolean(s.strictCitationMode);
     document.getElementById('settingContradictions').checked = Boolean(s.autoDetectContradictions);
-    document.getElementById('settingApiEndpoint').value = s.apiEndpoint || '';
+    endpointInput.value = s.apiEndpoint || '';
+    if (envUrl) {
+      endpointInput.placeholder = `${envUrl} (from VITE_API_BASE_URL)`;
+    }
     document.getElementById('settingLlmProvider').value = s.llmProvider || 'gemini';
     document.getElementById('settingVectorStore').value = s.vectorStore || 'pgvector';
     document.getElementById('settingStorageBucket').value = s.storageBucket || '';
@@ -704,6 +1160,7 @@
     renderDocumentsTable(snapshot);
     renderMemoryGrid(snapshot);
     renderInsightsGrid(snapshot);
+    renderConflictsGrid(snapshot);
     renderActivityTimeline(snapshot);
     renderChatStream(snapshot);
     renderSettings(snapshot);
@@ -712,75 +1169,136 @@
   // ------------------------------------------------------------
   // FEATURE INTERACTIONS
   // ------------------------------------------------------------
-  function handleFilesSelected(fileList) {
+  function todayIsoDate() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function renderUploadAlerts(alerts) {
+    const alertsBox = document.getElementById('uploadAlertsBox');
+    if (!alertsBox) return;
+    if (!Array.isArray(alerts) || alerts.length === 0) {
+      alertsBox.hidden = true;
+      alertsBox.innerHTML = '';
+      return;
+    }
+
+    const itemsHtml = alerts
+      .map((alert) => {
+        if (typeof alert === 'string') {
+          return `<li>${escapeHtml(alert)}</li>`;
+        }
+        const title = alert?.title || alert?.topic || 'Knowledge Alert';
+        const detail = alert?.why_relevant || alert?.explanation || alert?.solution || alert?.message || '';
+        return `<li><strong>${escapeHtml(title)}</strong>${detail ? ` — ${escapeHtml(detail)}` : ''}</li>`;
+      })
+      .join('');
+
+    alertsBox.hidden = false;
+    alertsBox.className = 'feedback-banner is-warn';
+    alertsBox.innerHTML = `<strong>Upload Alerts (${alerts.length}):</strong><ul style="margin:6px 0 0 18px;">${itemsHtml}</ul>`;
+  }
+
+  async function handleFilesSelected(fileList) {
     const files = Array.from(fileList || []);
     if (files.length === 0) return;
 
-    const category = document.getElementById('uploadCategory').value;
-    const project = document.getElementById('uploadProject').value.trim() || 'Active Workspace';
+    const projectInput = document.getElementById('uploadProject');
+    const authorInput = document.getElementById('uploadAuthor');
+    const dateInput = document.getElementById('uploadDate');
+    const browseBtn = document.getElementById('browseFilesBtn');
     const feedback = document.getElementById('uploadFeedback');
     const allowedExt = ['pdf', 'docx', 'doc', 'txt', 'md'];
 
-    let processedCount = 0;
-    let ignoredCount = 0;
+    const project = projectInput.value.trim();
+    const author = authorInput.value.trim();
+    const date = dateInput.value.trim() || todayIsoDate();
 
+    const supportedFiles = [];
+    let ignoredCount = 0;
     files.forEach((file) => {
       const ext = (file.name.split('.').pop() || '').toLowerCase();
-      if (!allowedExt.includes(ext)) {
-        ignoredCount++;
-        return;
-      }
-
-      processedCount++;
-      const sizeStr = formatBytes(file.size);
-
-      if (ext === 'txt' || ext === 'md') {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const text = String(reader.result || '').trim();
-          const excerpt = text ? text.slice(0, 600) + (text.length > 600 ? '…' : '') : '(Empty text file)';
-          global.EchoStore.addUploadedDocument({
-            name: file.name,
-            format: ext.toUpperCase(),
-            size: sizeStr,
-            category,
-            project,
-            status: 'Text Extracted (Local)',
-            statusType: 'local_parsed',
-            summary: `Locally parsed ${ext.toUpperCase()} document (${text.length} chars) searchable via AI Assistant.`,
-            excerpt,
-            tags: [project.toLowerCase(), category.toLowerCase(), 'local-txt']
-          });
-        };
-        reader.readAsText(file);
+      if (allowedExt.includes(ext)) {
+        supportedFiles.push(file);
       } else {
-        // Honest handling for binary PDF / DOCX without backend parser
-        global.EchoStore.addUploadedDocument({
-          name: file.name,
-          format: ext.toUpperCase(),
-          size: sizeStr,
-          category,
-          project,
-          status: 'Uploaded (Pending Backend Extraction)',
-          statusType: 'pending_backend',
-          summary: `Binary ${ext.toUpperCase()} file queued in local repository. Full text OCR and vector embedding require a connected backend service.`,
-          excerpt: 'Binary document queued — no fabricated AI summary generated in browser-only mode. Add key notes manually on the right if you want immediate keyword search.',
-          tags: [project.toLowerCase(), category.toLowerCase()]
-        });
+        ignoredCount++;
       }
     });
 
+    if (supportedFiles.length === 0) {
+      feedback.hidden = false;
+      feedback.className = 'feedback-banner is-warn';
+      feedback.textContent = 'No supported files selected. Please upload PDF, DOCX, DOC, TXT, or MD files.';
+      renderUploadAlerts([]);
+      return;
+    }
+
+    if (!project || !author) {
+      feedback.hidden = false;
+      feedback.className = 'feedback-banner is-warn';
+      feedback.textContent = 'Please fill in both Related Project and Author before uploading.';
+      renderUploadAlerts([]);
+      return;
+    }
+
+    const originalBtnText = browseBtn.textContent;
+    browseBtn.disabled = true;
+    browseBtn.textContent = 'Uploading...';
     feedback.hidden = false;
-    feedback.className = ignoredCount > 0 ? 'feedback-banner is-warn' : 'feedback-banner';
-    feedback.textContent =
-      `Added ${processedCount} supported file(s) to repository` +
-      (ignoredCount > 0 ? ` (${ignoredCount} unsupported file skipped; use PDF, DOCX, or TXT).` : '.');
+    feedback.className = 'feedback-banner';
+    feedback.textContent = `Uploading ${supportedFiles.length} file(s) to FastAPI backend (POST /upload)...`;
+    renderUploadAlerts([]);
+
+    const successes = [];
+    const errors = [];
+    const collectedAlerts = [];
+
+    try {
+      for (const file of supportedFiles) {
+        try {
+          const res = await global.EchoStore.uploadDocumentToBackend({
+            file,
+            project,
+            author,
+            date
+          });
+          successes.push(`${file.name} (doc_id: ${res.doc_id || '—'}, chunks: ${res.chunks})`);
+          if (Array.isArray(res.alerts) && res.alerts.length > 0) {
+            collectedAlerts.push(...res.alerts);
+          }
+        } catch (err) {
+          errors.push(`${file.name}: ${err?.message || 'Upload failed.'}`);
+        }
+      }
+
+      if (errors.length === 0) {
+        feedback.className = ignoredCount > 0 ? 'feedback-banner is-warn' : 'feedback-banner';
+        feedback.textContent =
+          `Uploaded ${successes.length} file(s): ${successes.join('; ')}.` +
+          (ignoredCount > 0 ? ` (${ignoredCount} unsupported file skipped.)` : '');
+      } else if (successes.length === 0) {
+        feedback.className = 'feedback-banner is-error';
+        feedback.textContent = `Upload failed — ${errors.join(' | ')}`;
+      } else {
+        feedback.className = 'feedback-banner is-warn';
+        feedback.textContent = `Uploaded ${successes.length} file(s) (${successes.join('; ')}). Failed (${errors.length}): ${errors.join(' | ')}`;
+      }
+
+      renderUploadAlerts(collectedAlerts);
+    } finally {
+      browseBtn.disabled = false;
+      browseBtn.textContent = originalBtnText;
+    }
   }
 
   function bindUploadAndNotes() {
     const dropZone = document.getElementById('dropZone');
     const fileInput = document.getElementById('fileInput');
     const browseBtn = document.getElementById('browseFilesBtn');
+    const uploadDateEl = document.getElementById('uploadDate');
+    const noteDateEl = document.getElementById('noteDate');
+
+    if (uploadDateEl && !uploadDateEl.value) uploadDateEl.value = todayIsoDate();
+    if (noteDateEl && !noteDateEl.value) noteDateEl.value = todayIsoDate();
 
     browseBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -820,26 +1338,69 @@
       }
     });
 
-    document.getElementById('manualEntryForm').addEventListener('submit', (e) => {
+    document.getElementById('manualEntryForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const title = document.getElementById('noteTitle').value;
-      const content = document.getElementById('noteContent').value;
-      if (!title.trim() || !content.trim()) return;
+      const entryType = document.getElementById('noteType').value;
+      const project = document.getElementById('noteProject').value.trim();
+      const title = document.getElementById('noteTitle').value.trim();
+      const author = document.getElementById('noteTeam').value.trim();
+      const date = (document.getElementById('noteDate').value || '').trim() || todayIsoDate();
+      const content = document.getElementById('noteContent').value.trim();
+      const tags = document.getElementById('noteTags').value.trim();
+      const submitBtn = document.getElementById('manualSubmitBtn');
+      const fb = document.getElementById('manualEntryFeedback');
 
-      global.EchoStore.addManualMemoryRecord({
-        type: document.getElementById('noteType').value,
-        project: document.getElementById('noteProject').value,
-        title,
-        team: document.getElementById('noteTeam').value,
-        content,
-        tags: document.getElementById('noteTags').value
-      });
+      if (!title || !content || !project || !author) {
+        fb.hidden = false;
+        fb.className = 'feedback-banner is-warn';
+        fb.textContent = 'Please complete Project, Title, Author / Team, and Content.';
+        return;
+      }
 
-      e.target.reset();
-      const fb = document.getElementById('uploadFeedback');
+      const safeFileSlug = title.replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '') || 'manual_note';
+      const documentBody = [
+        `Title: ${title}`,
+        `Type: ${entryType}`,
+        `Project: ${project}`,
+        `Author: ${author}`,
+        `Date: ${date}`,
+        tags ? `Tags: ${tags}` : null,
+        '',
+        content
+      ]
+        .filter((line) => line !== null)
+        .join('\n');
+
+      const noteFile = new File([documentBody], `${safeFileSlug}.txt`, { type: 'text/plain' });
+
+      const origText = submitBtn.textContent;
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Uploading...';
       fb.hidden = false;
       fb.className = 'feedback-banner';
-      fb.textContent = `Saved "${title.trim()}" to Organizational Memory & AI Assistant search index.`;
+      fb.textContent = `Uploading "${title}" to FastAPI backend (POST /upload)...`;
+
+      try {
+        const res = await global.EchoStore.uploadDocumentToBackend({
+          file: noteFile,
+          project,
+          author,
+          date
+        });
+
+        e.target.reset();
+        if (noteDateEl) noteDateEl.value = todayIsoDate();
+
+        fb.className = 'feedback-banner';
+        fb.textContent = `Uploaded "${title}" (doc_id: ${res.doc_id || '—'}, chunks: ${res.chunks}).`;
+        renderUploadAlerts(res.alerts || []);
+      } catch (err) {
+        fb.className = 'feedback-banner is-error';
+        fb.textContent = `Upload failed: ${err?.message || 'Unable to upload entry to backend.'}`;
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
     });
 
     document.getElementById('docSearchInput').addEventListener('input', (e) => {
@@ -851,14 +1412,23 @@
       docCategoryFilter = e.target.value;
       renderDocumentsTable(global.EchoStore.getSnapshot());
     });
+
+    const refreshDocsBtn = document.getElementById('refreshDocsBtn');
+    if (refreshDocsBtn) {
+      refreshDocsBtn.addEventListener('click', () => {
+        global.EchoStore.loadDocuments();
+      });
+    }
   }
 
-  function runAssistantQuery(text) {
+  async function runAssistantQuery(text) {
     const clean = (text || '').trim();
-    if (!clean) return;
-    global.EchoStore.appendChatMessage({ role: 'user', text: clean });
-    const response = global.EchoAssistant.query(clean);
-    global.EchoStore.appendChatMessage({ role: 'assistant', response });
+    if (!clean) {
+      const input = document.getElementById('chatInput');
+      if (input) input.focus();
+      return;
+    }
+    await global.EchoStore.askAssistant(clean);
   }
 
   function bindAssistant() {
@@ -875,7 +1445,12 @@
     document.getElementById('chatForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const input = document.getElementById('chatInput');
-      const val = input.value;
+      const val = input.value.trim();
+      if (!val) {
+        input.value = '';
+        input.focus();
+        return;
+      }
       input.value = '';
       runAssistantQuery(val);
     });
@@ -888,6 +1463,11 @@
       const followBtn = e.target.closest('[data-followup-q]');
       if (followBtn) {
         runAssistantQuery(followBtn.getAttribute('data-followup-q'));
+        return;
+      }
+      const retryBtn = e.target.closest('[data-retry-ask]');
+      if (retryBtn) {
+        runAssistantQuery(retryBtn.getAttribute('data-retry-ask'));
       }
     });
   }
@@ -908,6 +1488,36 @@
       renderMemoryGrid(global.EchoStore.getSnapshot());
     });
 
+    // Discover form (POST /discover)
+    const discoverForm = document.getElementById('discoverForm');
+    if (discoverForm) {
+      discoverForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const issueEl = document.getElementById('discoverIssueText');
+        const projectEl = document.getElementById('discoverProject');
+        const fb = document.getElementById('discoverFeedback');
+        const issueText = (issueEl?.value || '').trim();
+        const project = (projectEl?.value || '').trim();
+
+        if (!issueText) {
+          if (fb) {
+            fb.hidden = false;
+            fb.className = 'feedback-banner is-warn';
+            fb.textContent = 'Please describe an issue before searching Forgotten Knowledge.';
+          }
+          if (issueEl) issueEl.focus();
+          return;
+        }
+
+        if (fb) fb.hidden = true;
+        insightCategoryFilter = 'all';
+        document.querySelectorAll('#insightFilterPills .pill').forEach((p) => {
+          p.classList.toggle('active', p.getAttribute('data-insight-cat') === 'all');
+        });
+        await global.EchoStore.discoverKnowledge({ issue_text: issueText, project });
+      });
+    }
+
     // Insight filters
     document.getElementById('insightFilterPills').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-insight-cat]');
@@ -918,7 +1528,7 @@
       renderInsightsGrid(global.EchoStore.getSnapshot());
     });
 
-    // Activity filters
+    // Activity / Decision Timeline filters
     document.getElementById('activityFilterPills').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-act-filter]');
       if (!btn) return;
@@ -928,10 +1538,47 @@
       renderActivityTimeline(global.EchoStore.getSnapshot());
     });
 
+    const timelineForm = document.getElementById('timelineFilterForm');
+    const timelineInput = document.getElementById('timelineProjectInput');
+    if (timelineForm && timelineInput) {
+      timelineForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        global.EchoStore.loadTimeline(timelineInput.value.trim());
+      });
+    }
+
+    const timelineResetBtn = document.getElementById('timelineResetBtn');
+    if (timelineResetBtn && timelineInput) {
+      timelineResetBtn.addEventListener('click', () => {
+        timelineInput.value = '';
+        global.EchoStore.loadTimeline('');
+      });
+    }
+
+    const refreshTimelineBtn = document.getElementById('refreshTimelineBtn');
+    if (refreshTimelineBtn) {
+      refreshTimelineBtn.addEventListener('click', () => {
+        const proj = timelineInput ? timelineInput.value.trim() : '';
+        global.EchoStore.loadTimeline(proj);
+      });
+    }
+
+    const refreshConflictsBtn = document.getElementById('refreshConflictsBtn');
+    if (refreshConflictsBtn) {
+      refreshConflictsBtn.addEventListener('click', () => {
+        global.EchoStore.loadConflicts();
+      });
+    }
+
     // Global delegated clicks for open/delete/acknowledge actions
     document.body.addEventListener('click', (e) => {
       const openDocBtn = e.target.closest('[data-open-doc]');
-      if (openDocBtn) return openDocumentModal(openDocBtn.getAttribute('data-open-doc'));
+      if (openDocBtn) {
+        return openDocumentModal(openDocBtn.getAttribute('data-open-doc'), {
+          title: openDocBtn.getAttribute('data-doc-title'),
+          snippet: openDocBtn.getAttribute('data-doc-snippet')
+        });
+      }
 
       const delDocBtn = e.target.closest('[data-delete-doc]');
       if (delDocBtn) return global.EchoStore.deleteLocalDocument(delDocBtn.getAttribute('data-delete-doc'));
@@ -953,6 +1600,52 @@
       const ackInsBtn = e.target.closest('[data-ack-insight]');
       if (ackInsBtn) {
         global.EchoStore.toggleInsightAcknowledge(ackInsBtn.getAttribute('data-ack-insight'));
+        return;
+      }
+
+      const retryDocsBtn = e.target.closest('[data-retry-docs]');
+      if (retryDocsBtn) {
+        global.EchoStore.loadDocuments();
+        return;
+      }
+
+      const openDiscoverBtn = e.target.closest('[data-open-discover-alert]');
+      if (openDiscoverBtn) {
+        const id = openDiscoverBtn.getAttribute('data-open-discover-alert');
+        const alerts = global.EchoStore.getSnapshot().discoverState?.alerts || [];
+        const alert = alerts.find((a) => a.id === id);
+        if (alert) openDiscoveryAlertModal(alert);
+        return;
+      }
+
+      const retryDiscoverBtn = e.target.closest('[data-retry-discover]');
+      if (retryDiscoverBtn) {
+        const lastQuery = global.EchoStore.getSnapshot().discoverState?.lastQuery;
+        if (lastQuery?.issue_text) {
+          global.EchoStore.discoverKnowledge(lastQuery);
+        }
+        return;
+      }
+
+      const retryTimelineBtn = e.target.closest('[data-retry-timeline]');
+      if (retryTimelineBtn) {
+        const currentProj = global.EchoStore.getSnapshot().timelineState?.project || '';
+        global.EchoStore.loadTimeline(currentProj);
+        return;
+      }
+
+      const openConflictBtn = e.target.closest('[data-open-conflict]');
+      if (openConflictBtn) {
+        const id = openConflictBtn.getAttribute('data-open-conflict');
+        const items = global.EchoStore.getSnapshot().conflictsState?.items || [];
+        const conflict = items.find((c) => c.id === id);
+        if (conflict) openConflictModal(conflict);
+        return;
+      }
+
+      const retryConflictsBtn = e.target.closest('[data-retry-conflicts]');
+      if (retryConflictsBtn) {
+        global.EchoStore.loadConflicts();
       }
     });
 
@@ -1046,7 +1739,10 @@
       const fb = document.getElementById('settingsTestFeedback');
       fb.hidden = false;
       fb.className = 'feedback-banner';
-      fb.textContent = 'Integration settings saved locally. Connect a live backend server when ready.';
+      fb.textContent = 'Integration settings saved. Reloading data from backend...';
+      global.EchoStore.loadDocuments();
+      global.EchoStore.loadTimeline(global.EchoStore.getSnapshot().timelineState?.project || '');
+      global.EchoStore.loadConflicts();
     });
 
     document.getElementById('testEndpointBtn').addEventListener('click', async () => {
@@ -1063,6 +1759,11 @@
         apiEndpoint: url,
         connectionStatus: result.ok ? 'connected' : 'disconnected'
       });
+      if (result.ok) {
+        global.EchoStore.loadDocuments();
+        global.EchoStore.loadTimeline(global.EchoStore.getSnapshot().timelineState?.project || '');
+        global.EchoStore.loadConflicts();
+      }
     });
   }
 
@@ -1101,6 +1802,9 @@
 
     global.EchoStore.subscribe(renderAll);
     renderAll(global.EchoStore.getSnapshot());
+    global.EchoStore.loadDocuments();
+    global.EchoStore.loadTimeline('');
+    global.EchoStore.loadConflicts();
 
     const initialHash = location.hash.replace('#', '');
     if (VIEW_META[initialHash]) {
