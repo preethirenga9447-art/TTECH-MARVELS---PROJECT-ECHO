@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Project Echo — AI-Powered Organizational Memory System</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <!-- Ambient Background Mesh & Glow -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-orb orb-violet"></div>
+    <div class="ambient-orb orb-blue"></div>
+    <div class="ambient-grid"></div>
+  </div>
+
+  <!-- Mobile Sidebar Backdrop -->
+  <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- SIDEBAR NAVIGATION (All 8 Required Sections) -->
+    <aside id="sidebar" class="sidebar" aria-label="Primary Navigation">
+      <div class="sidebar-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <span class="brand-pulse"></span>
+            <span>✦</span>
+          </div>
+          <div>
+            <div class="logo">ECHO<span>.AI</span></div>
+            <div class="tagline">ORGANIZATIONAL MEMORY</div>
+          </div>
+        </div>
+        <button id="closeSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Close navigation">✕</button>
+      </div>
+
+      <div class="nav-group">
+        <div class="menu-title">CORE WORKSPACE</div>
+        <nav class="sidebar-nav">
+          <a href="#dashboard" class="nav-link active" data-view="dashboard">
+            <span class="nav-icon">◈</span>
+            <span>Dashboard</span>
+          </a>
+          <a href="#upload" class="nav-link" data-view="upload">
+            <span class="nav-icon">＋</span>
+            <span>Knowledge Upload</span>
+          </a>
+          <a href="#assistant" class="nav-link" data-view="assistant">
+            <span class="nav-icon">✧</span>
+            <span>AI Assistant</span>
+          </a>
+          <a href="#memory" class="nav-link" data-view="memory">
+            <span class="nav-icon">◉</span>
+            <span>Organizational Memory</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="nav-group">
+        <div class="menu-title">INTELLIGENCE ENGINE</div>
+        <nav class="sidebar-nav">
+          <a href="#graph" class="nav-link" data-view="graph">
+            <span class="nav-icon">⌘</span>
+            <span>Knowledge Graph</span>
+          </a>
+          <a href="#insights" class="nav-link" data-view="insights">
+            <span class="nav-icon">✦</span>
+            <span>Forgotten Knowledge</span>
+            <span id="navInsightBadge" class="nav-badge">6</span>
+          </a>
+          <a href="#activity" class="nav-link" data-view="activity">
+            <span class="nav-icon">◷</span>
+            <span>Activity History</span>
+          </a>
+          <a href="#settings" class="nav-link" data-view="settings">
+            <span class="nav-icon">⚙</span>
+            <span>Settings</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="mode-card">
+          <div class="mode-card-title">
+            <span class="dot-live"></span>
+            <span>Workspace Mode</span>
+          </div>
+          <p id="sidebarModeText">Demo Corpus + Local Browser Memory</p>
+        </div>
+        <div class="copyright">
+          <strong>PROJECT ECHO</strong> © 2026<br>
+          <span>Intelligence that remembers.</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN WORKSPACE -->
+    <div class="main-wrap">
+      <!-- TOPBAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="openSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Open navigation">☰</button>
+          <div>
+            <div class="topbar-breadcrumb">PROJECT ECHO / <span id="topbarCrumb">DASHBOARD</span></div>
+            <h1 id="topbarTitle" class="topbar-title">Overview Dashboard</h1>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="global-search-wrap">
+            <span class="search-icon">⌕</span>
+            <input id="globalSearchInput" type="search" placeholder="Search decisions, docs, or ask Echo..." autocomplete="off">
+            <kbd class="kbd-hint">/</kbd>
+          </div>
+          <div id="workspaceStatusPill" class="status-pill" title="Demo corpus loaded; local browser storage active; backend API optional">
+            <span class="status-dot"></span>
+            <span id="workspaceStatusText">DEMO + LOCAL MODE</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- MAIN CONTENT VIEWS -->
+      <main class="main-content">
+
+        <!-- 1. DASHBOARD VIEW -->
+        <section id="view-dashboard" class="view-section active" aria-labelledby="topbarTitle">
+          <!-- Hero Section -->
+          <div class="hero-card glass-panel">
+            <div class="hero-content">
+              <div class="hero-eyebrow">
+                <span class="eyebrow-dot"></span>
+                AI-POWERED ORGANIZATIONAL MEMORY SYSTEM
+              </div>
+              <h2 class="hero-headline">
+                Your Organization's <span>Memory, Reimagined.</span>
+              </h2>
+              <p class="hero-subtitle">
+                Transform scattered information into connected organizational intelligence.
+              </p>
+              <p class="hero-thesis">
+                Project Echo is not just a document storage system or chatbot. It is an intelligent organizational memory that remembers decisions, connects knowledge, understands historical context, and helps organizations rediscover forgotten solutions.
+              </p>
+              <div class="hero-actions">
+                <button type="button" class="btn-primary" data-jump-view="assistant">
+                  <span>✧ Ask AI Assistant</span>
+                  <span>→</span>
+                </button>
+                <button type="button" class="btn-secondary" data-jump-view="graph">
+                  <span>⌘ Explore Knowledge Graph</span>
+                </button>
+                <button type="button" class="btn-ghost" data-jump-view="upload">
+                  <span>＋ Add Knowledge</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="hero-visual">
+              <div class="echo-core-card">
+                <div class="echo-core-header">
+                  <span>ACTIVE MEMORY CORES</span>
+                  <span class="demo-chip">Demo Corpus</span>
+                </div>
+                <div class="echo-core-rings">
+                  <div class="ring ring-1"></div>
+                  <div class="ring ring-2"></div>
+                  <div class="core-center">ECHO</div>
+                </div>
+                <div class="echo-core-meta">
+                  <div><span>Projects Linked</span><strong>4 Active</strong></div>
+                  <div><span>Conflicts Flagged</span><strong>1 Policy</strong></div>
+                  <div><span>Backend API</span><strong id="heroApiState">Local / Demo</strong></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- KPI Stats Grid -->
+          <div class="section-header">
+            <div>
+              <h3>Organizational Intelligence Metrics</h3>
+              <p>Live counts combining the labeled sample corpus and your local workspace additions.</p>
+            </div>
+            <span class="transparency-note">Transparent Source Tracking Enabled</span>
+          </div>
+
+          <div class="stats-grid">
+            <article class="stat-card glass-panel" data-jump-view="upload">
+              <div class="stat-top">
+                <span class="stat-icon icon-blue">📁</span>
+                <span class="stat-tag">Repository</span>
+              </div>
+              <div class="stat-label">Total Documents</div>
+              <div id="metricTotalDocs" class="stat-value">0</div>
+              <div id="metricDocsSub" class="stat-sub">Demo indexed + local uploads</div>
+            </article>
+
+            <article class="stat-card glass-panel" data-jump-view="memory">
+              <div class="stat-top">
+                <span class="stat-icon icon-violet">🧠</span>
+                <span class="stat-tag">Structured</span>
+              </div>
+              <div class="stat-label">Knowledge Records</div>
+              <div id="metricTotalRecords" class="stat-value">0</div>
+              <div id="metricRecordsSub" class="stat-sub">Discussions, updates &amp; solutions</div>
+            </article>
+
+            <article class="stat-card glass-panel" data-jump-view="memory">
+              <div class="stat-top">
+                <span class="stat-icon icon-cyan">◈</span>
+                <span class="stat-tag">Governance</span>
+              </div>
+              <div class="stat-label">Previous Decisions</div>
+              <div id="metricTotalDecisions" class="stat-value">0</div>
+              <div id="metricDecisionsSub" class="stat-sub">ADRs &amp; policy choices preserved</div>
+            </article>
+
+            <article class="stat-card glass-panel" data-jump-view="insights">
+              <div class="stat-top">
+                <span class="stat-icon icon-amber">💡</span>
+                <span class="stat-tag">Discovery</span>
+              </div>
+              <div class="stat-label">AI Insights Discovered</div>
+              <div id="metricTotalInsights" class="stat-value">0</div>
+              <div id="metricInsightsSub" class="stat-sub">Forgotten solutions &amp; conflicts</div>
+            </article>
+          </div>
+
+          <!-- Two-Column Dashboard Panels -->
+          <div class="dashboard-grid">
+            <section class="glass-panel panel-box">
+              <div class="panel-head">
+                <div>
+                  <h3>◷ Recent Activities</h3>
+                  <p>Real-time workspace actions and historical demo milestones.</p>
+                </div>
+                <button type="button" class="btn-link" data-jump-view="activity">View all →</button>
+              </div>
+              <div id="dashboardActivitiesList" class="activity-list"></div>
+            </section>
+
+            <section class="glass-panel panel-box">
+              <div class="panel-head">
+                <div>
+                  <h3>⚡ Knowledge Processing Status</h3>
+                  <p>Honest status of demo pre-indexed files vs. local browser uploads.</p>
+                </div>
+              </div>
+              <div id="processingStatusPanel" class="processing-status-body"></div>
+            </section>
+          </div>
+
+          <!-- Highlighted Forgotten Knowledge Preview -->
+          <section class="glass-panel panel-box spotlight-panel">
+            <div class="panel-head">
+              <div>
+                <h3>✦ Featured Forgotten Knowledge Discovery</h3>
+                <p>Proactive memory matching that prevents teams from re-solving solved problems.</p>
+              </div>
+              <button type="button" class="btn-secondary-sm" data-jump-view="insights">Explore All Insights →</button>
+            </div>
+            <div id="dashboardSpotlightInsight" class="spotlight-grid"></div>
+          </section>
+        </section>
+
+        <!-- 2. KNOWLEDGE UPLOAD & INGESTION VIEW -->
+        <section id="view-upload" class="view-section" hidden>
+          <div class="section-header">
+            <div>
+              <h2>Knowledge Ingestion &amp; Document Hub</h2>
+              <p>Upload PDF, DOCX, and TXT files or capture meeting notes, reports, and technical decisions.</p>
+            </div>
+            <span class="transparency-note">TXT parsed locally • PDF/DOCX queued cleanly for backend</span>
+          </div>
+
+          <div class="upload-layout">
+            <!-- Drag & Drop File Upload -->
+            <div class="glass-panel panel-box">
+              <h3>☁ Upload Organizational Documents</h3>
+              <p class="muted-text">
+                Select a category and project tag, then drag and drop files. Text files (<code>.txt</code>) are extracted immediately in-browser for keyword search; binary files (<code>.pdf</code>, <code>.docx</code>) are logged honestly as <em>Uploaded (Pending Backend Extraction)</em>.
+              </p>
+
+              <div class="form-row-2">
+                <label class="field">
+                  <span>Document Category</span>
+                  <select id="uploadCategory">
+                    <option value="Architecture Decision">Architecture Decision</option>
+                    <option value="Meeting Notes">Meeting Notes</option>
+                    <option value="Incident Report">Incident Report</option>
+                    <option value="Technical Spec">Technical Spec</option>
+                    <option value="Project Update">Project Update</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Related Project</span>
+                  <input id="uploadProject" type="text" value="Project Helios" placeholder="e.g. Project Atlas">
+                </label>
+              </div>
+
+              <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Drop files or click to select documents">
+                <div class="drop-icon">☁</div>
+                <h4>Drag &amp; drop documents here</h4>
+                <p>or click to browse from your computer</p>
+                <input id="fileInput" type="file" accept=".pdf,.docx,.doc,.txt,.md" multiple hidden>
+                <button id="browseFilesBtn" type="button" class="btn-primary-sm">Select Files</button>
+                <div class="supported-formats">SUPPORTED FORMATS: PDF • DOCX • TXT</div>
+              </div>
+              <div id="uploadFeedback" class="feedback-banner" hidden></div>
+            </div>
+
+            <!-- Manual Knowledge Entry Form -->
+            <div class="glass-panel panel-box">
+              <h3>✍ Add Meeting Notes, Reports &amp; Text</h3>
+              <p class="muted-text">
+                Capture decisions, retrospectives, or technical fixes directly. Saved locally and immediately searchable by Organizational Memory &amp; AI Assistant.
+              </p>
+
+              <form id="manualEntryForm" class="stack-form">
+                <div class="form-row-2">
+                  <label class="field">
+                    <span>Entry Type</span>
+                    <select id="noteType" required>
+                      <option value="discussion">Meeting Discussion</option>
+                      <option value="decision">Organizational Decision</option>
+                      <option value="solution">Technical Solution</option>
+                      <option value="update">Project Update</option>
+                      <option value="history">Project History</option>
+                      <option value="event">Important Event</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Project</span>
+                    <input id="noteProject" type="text" placeholder="e.g. Project Helios" required>
+                  </label>
+                </div>
+
+                <div class="form-row-2">
+                  <label class="field">
+                    <span>Title</span>
+                    <input id="noteTitle" type="text" placeholder="e.g. Q2 Cache Architecture Alignment" required>
+                  </label>
+                  <label class="field">
+                    <span>Team / Owner</span>
+                    <input id="noteTeam" type="text" placeholder="e.g. Core Backend" required>
+                  </label>
+                </div>
+
+                <label class="field">
+                  <span>Notes / Report Content</span>
+                  <textarea id="noteContent" rows="4" placeholder="Write the decision reasoning, meeting summary, or technical solution..." required></textarea>
+                </label>
+
+                <label class="field">
+                  <span>Tags (comma-separated)</span>
+                  <input id="noteTags" type="text" placeholder="e.g. caching, redis, latency">
+                </label>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn-primary">Save to Organizational Memory</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Document History Table -->
+          <section class="glass-panel panel-box mt-24">
+            <div class="panel-head">
+              <div>
+                <h3>📄 Document Repository &amp; Processing History</h3>
+                <p>Clear distinction between pre-indexed demo corpus and locally uploaded files.</p>
+              </div>
+              <div class="inline-filters">
+                <input id="docSearchInput" type="search" class="compact-input" placeholder="Filter documents...">
+                <select id="docCategoryFilter" class="compact-select">
+                  <option value="all">All Categories</option>
+                  <option value="Architecture Decision">Architecture Decision</option>
+                  <option value="Meeting Notes">Meeting Notes</option>
+                  <option value="Incident Report">Incident Report</option>
+                  <option value="Technical Spec">Technical Spec</option>
+                  <option value="Project Update">Project Update</option>
+                </select>
+              </div>
+            </div>
+            <div id="documentsTableWrap" class="table-wrap"></div>
+          </section>
+        </section>
+
+        <!-- 3. INTELLIGENT AI ASSISTANT VIEW -->
+        <section id="view-assistant" class="view-section" hidden>
+          <div class="section-header">
+            <div>
+              <h2>✧ Intelligent Organizational AI Assistant</h2>
+              <p>Ask natural-language questions across projects, decisions, and uploaded notes — with mandatory source attribution.</p>
+            </div>
+            <div class="header-actions">
+              <span class="transparency-note">Strict Grounded Mode • Zero Unverified Claims</span>
+              <button id="clearChatBtn" type="button" class="btn-ghost-sm">Clear Conversation</button>
+            </div>
+          </div>
+
+          <div class="assistant-shell glass-panel">
+            <div class="assistant-banner">
+              <div class="prompt-label">Try asking Echo:</div>
+              <div id="suggestedPromptsBar" class="prompt-chips"></div>
+            </div>
+
+            <div id="chatMessages" class="chat-stream" aria-live="polite"></div>
+
+            <form id="chatForm" class="chat-composer">
+              <input id="chatInput" type="text" placeholder="Ask about previous decisions, cloud storage, technical solutions, or uploaded notes..." autocomplete="off" required>
+              <button type="submit" class="btn-primary">
+                <span>Ask Echo</span>
+                <span>→</span>
+              </button>
+            </form>
+          </div>
+        </section>
+
+        <!-- 4. ORGANIZATIONAL MEMORY VIEW -->
+        <section id="view-memory" class="view-section" hidden>
+          <div class="section-header">
+            <div>
+              <h2>◉ Organizational Memory Archive</h2>
+              <p>Searchable institutional memory covering decisions, discussions, project history, solutions, events, and updates.</p>
+            </div>
+            <button type="button" class="btn-secondary-sm" data-jump-view="upload">＋ Add New Record</button>
+          </div>
+
+          <div class="glass-panel filter-toolbar">
+            <input id="memorySearchInput" type="search" class="toolbar-search" placeholder="Search decisions, solutions, teams, or keywords...">
+            <div id="memoryTypeTabs" class="filter-pills">
+              <button type="button" class="pill active" data-mem-type="all">All Records</button>
+              <button type="button" class="pill" data-mem-type="decision">Previous Decisions</button>
+              <button type="button" class="pill" data-mem-type="discussion">Meeting Discussions</button>
+              <button type="button" class="pill" data-mem-type="history">Project History</button>
+              <button type="button" class="pill" data-mem-type="solution">Technical Solutions</button>
+              <button type="button" class="pill" data-mem-type="event">Important Events</button>
+              <button type="button" class="pill" data-mem-type="update">Project Updates</button>
+            </div>
+          </div>
+
+          <div id="memoryGrid" class="memory-cards-grid"></div>
+        </section>
+
+        <!-- 5. KNOWLEDGE GRAPH VIEW -->
+        <section id="view-graph" class="view-section" hidden>
+          <div class="section-header">
+            <div>
+              <h2>⌘ Interactive Knowledge Graph</h2>
+              <p>Explore how Teams, Projects, Documents, Previous Decisions, Discussions, and Solutions connect across time.</p>
+            </div>
+            <span class="transparency-note">Drag nodes • Pan background • Click any node to inspect</span>
+          </div>
+
+          <div class="glass-panel graph-toolbar">
+            <div id="graphFilterPills" class="filter-pills">
+              <button type="button" class="pill active" data-graph-type="all">All Entities</button>
+              <button type="button" class="pill" data-graph-type="project">Projects</button>
+              <button type="button" class="pill" data-graph-type="team">Teams</button>
+              <button type="button" class="pill" data-graph-type="decision">Decisions</button>
+              <button type="button" class="pill" data-graph-type="document">Documents</button>
+              <button type="button" class="pill" data-graph-type="discussion">Discussions</button>
+              <button type="button" class="pill" data-graph-type="solution">Solutions</button>
+            </div>
+            <div class="graph-controls">
+              <input id="graphSearchInput" type="search" class="compact-input" placeholder="Highlight node...">
+              <button id="graphZoomIn" type="button" class="icon-btn" title="Zoom in">+</button>
+              <button id="graphZoomOut" type="button" class="icon-btn" title="Zoom out">−</button>
+              <button id="graphResetBtn" type="button" class="btn-ghost-sm">Reset Layout</button>
+            </div>
+          </div>
+
+          <div class="graph-workspace">
+            <div class="glass-panel graph-canvas-wrap">
+              <svg id="knowledgeGraphSvg" class="knowledge-graph-svg" viewBox="0 0 980 620" role="img" aria-label="Interactive organizational knowledge graph"></svg>
+              <div id="graphLegend" class="graph-legend"></div>
+            </div>
+
+            <aside id="graphInspector" class="glass-panel graph-inspector">
+              <!-- Populated by js/graph.js -->
+            </aside>
+          </div>
+        </section>
+
+        <!-- 6. FORGOTTEN KNOWLEDGE DISCOVERY VIEW -->
+        <section id="view-insights" class="view-section" hidden>
+          <div class="section-header">
+            <div>
+              <h2>✦ Forgotten Knowledge Discovery</h2>
+              <p>Rediscover past solutions, surface historical decision reminders, and detect contradictory organizational policies.</p>
+            </div>
+            <span class="transparency-note">Demo Insight Engine Preview</span>
+          </div>
+
+          <div class="glass-panel filter-toolbar">
+            <div id="insightFilterPills" class="filter-pills">
+              <button type="button" class="pill active" data-insight-cat="all">All Discoveries</button>
+              <button type="button" class="pill" data-insight-cat="similar_problem">Similar Problems</button>
+              <button type="button" class="pill" data-insight-cat="solved_issue">Previously Solved</button>
+              <button type="button" class="pill" data-insight-cat="decision_reminder">Decision Reminders</button>
+              <button type="button" class="pill" data-insight-cat="project_recommendation">Related Projects</button>
+              <button type="button" class="pill" data-insight-cat="hidden_knowledge">Hidden Links</button>
+              <button type="button" class="pill" data-insight-cat="contradiction">Contradictions</button>
+            </div>
+          </div>
+
+          <div id="insightsGrid" class="insights-grid"></div>
+        </section>
+
+        <!-- 7. ACTIVITY HISTORY VIEW -->
+        <section id="view-activity" class="view-section" hidden>
+          <div class="section-header">
+            <div>
+              <h2>◷ Activity History &amp; Memory Timeline</h2>
+              <p>Chronological log of live workspace additions and pre-loaded demo intelligence events.</p>
+            </div>
+            <div class="filter-pills" id="activityFilterPills">
+              <button type="button" class="pill active" data-act-filter="all">All Events</button>
+              <button type="button" class="pill" data-act-filter="local">My Session Actions</button>
+              <button type="button" class="pill" data-act-filter="demo">Demo Corpus</button>
+            </div>
+          </div>
+
+          <div class="glass-panel panel-box">
+            <div id="fullActivityTimeline" class="timeline-list"></div>
+          </div>
+        </section>
+
+        <!-- 8. SETTINGS VIEW -->
+        <section id="view-settings" class="view-section" hidden>
+          <div class="section-header">
+            <div>
+              <h2>⚙ Workspace &amp; Integration Settings</h2>
+              <p>Configure demo visibility, strict source citation behavior, and future backend/cloud API connections.</p>
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <section class="glass-panel panel-box">
+              <h3>Workspace &amp; Transparency Controls</h3>
+              <div class="settings-list">
+                <label class="toggle-row">
+                  <div>
+                    <strong>Show Sample Demo Corpus</strong>
+                    <span>Include the realistic NovaCore demo dataset alongside your local entries.</span>
+                  </div>
+                  <input id="settingShowDemo" type="checkbox">
+                </label>
+
+                <label class="toggle-row">
+                  <div>
+                    <strong>Strict Source Attribution Mode</strong>
+                    <span>Refuse ungrounded answers when no matching document or note exists.</span>
+                  </div>
+                  <input id="settingStrictCitations" type="checkbox">
+                </label>
+
+                <label class="toggle-row">
+                  <div>
+                    <strong>Highlight Policy Contradictions</strong>
+                    <span>Surface conflicting legacy vs. updated specifications in Forgotten Knowledge.</span>
+                  </div>
+                  <input id="settingContradictions" type="checkbox">
+                </label>
+              </div>
+
+              <div class="danger-zone">
+                <div>
+                  <strong>Reset Local Browser Memory</strong>
+                  <p>Clears uploaded file metadata, manual notes, chat history, and saved settings in this browser.</p>
+                </div>
+                <button id="resetWorkspaceBtn" type="button" class="btn-danger-sm">Reset Local Data</button>
+              </div>
+            </section>
+
+            <section class="glass-panel panel-box">
+              <h3>Future AI API, Database &amp; Cloud Readiness</h3>
+              <p class="muted-text">
+                Project Echo’s frontend uses a decoupled <code>EchoBackendAdapter</code>. Connect a backend API when ready to enable PDF/DOCX OCR, vector embeddings, and multi-user cloud sync.
+              </p>
+
+              <form id="integrationSettingsForm" class="stack-form">
+                <label class="field">
+                  <span>Backend API Base URL (Optional)</span>
+                  <input id="settingApiEndpoint" type="url" placeholder="https://api.project-echo.internal/v1">
+                </label>
+
+                <div class="form-row-2">
+                  <label class="field">
+                    <span>LLM Provider Target</span>
+                    <select id="settingLlmProvider">
+                      <option value="gemini">Google Gemini API</option>
+                      <option value="openai">OpenAI Compatible</option>
+                      <option value="anthropic">Anthropic Claude</option>
+                      <option value="ollama">Local Ollama</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Vector Database Target</span>
+                    <select id="settingVectorStore">
+                      <option value="pgvector">PostgreSQL + pgvector</option>
+                      <option value="qdrant">Qdrant</option>
+                      <option value="pinecone">Pinecone</option>
+                      <option value="weaviate">Weaviate</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label class="field">
+                  <span>Cloud Object Storage Bucket</span>
+                  <input id="settingStorageBucket" type="text" placeholder="s3://echo-org-archives + r2://echo-active">
+                </label>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn-primary">Save Integration Config</button>
+                  <button id="testEndpointBtn" type="button" class="btn-secondary">Test Connection</button>
+                </div>
+                <div id="settingsTestFeedback" class="feedback-banner" hidden></div>
+              </form>
+            </section>
+          </div>
+        </section>
+
+      </main>
+
+      <footer class="app-footer">
+        <div><strong>✦ PROJECT ECHO</strong> — Intelligent Organizational Memory System</div>
+        <div>Intelligence that remembers. Knowledge that connects. • © 2026</div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- REUSABLE INSPECTOR MODAL -->
+  <div id="detailModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card glass-panel">
+      <div class="modal-header">
+        <div>
+          <div id="modalEyebrow" class="modal-eyebrow">RECORD DETAILS</div>
+          <h3 id="modalTitle" class="modal-title">Details</h3>
+        </div>
+        <button id="closeModalBtn" type="button" class="icon-btn" aria-label="Close modal">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFooter" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <script defer src="js/data.js"></script>
+  <script defer src="js/store.js"></script>
+  <script defer src="js/assistant.js"></script>
+  <script defer src="js/graph.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>
